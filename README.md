@@ -1,7 +1,7 @@
 # Voicecord Max
 <a href="https://emoji.gg/emoji/4767-voice-event"><img src="https://cdn3.emoji.gg/emojis/4767-voice-event.png" width="64" height="64" alt="Voice_Event"></a>
 
-Keeps **your own** Discord account online around the clock in a voice or stage channel. While it
+Keeps **your own** Discord account online around the clock in a voice. While it
 is there, your profile shows the server icon, the channel name, the channel's status, how
 long the call has been going.
 
