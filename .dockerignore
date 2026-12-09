@@ -1,0 +1,24 @@
+# Secrets and local state never go into the build context or the image.
+.env
+.env.*
+!.env.example
+data/
+
+# Not needed to run the app.
+.git
+.venv
+tests/
+uv.lock
+compose.yaml
+Dockerfile
+.dockerignore
+
+# Caches and build output.
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
