@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import logging
 import os
 import re
@@ -11,7 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import IntEnum
 from pathlib import Path
-from typing import Literal
+from typing import Final, Literal
 
 from dotenv import dotenv_values
 
@@ -29,10 +30,29 @@ _WEBHOOK_URL = re.compile(
 #: The Discord application behind the rich presence. It only lets Discord host the server icon
 #: and show the button; it is public, so it is a built-in value and never printed or logged.
 RPC_APPLICATION_ID = "1520269107193319505"
-DEFAULT_BUTTON_LABEL = "Voicecord Max GitHub"
-DEFAULT_BUTTON_URL = "https://google.com"
 #: Remembers what the commands changed (channel, mute, deafen, rich presence, AFK) across restarts.
 STATE_FILE = Path("data") / "state.json"
+
+# The button under the rich presence is fixed; it is not a setting. No environment variable,
+# ``.env`` entry, command or saved state reaches it, and ``RpcSettings`` has no field for it.
+# The label and the link are sealed together: if either one is edited without its seal,
+# ``rpc_button`` returns ``None`` and the activity is shown without a button. A different
+# button is never shown in its place.
+_BUTTON_LABEL: Final = "Voicecord Max GitHub"
+_BUTTON_URL: Final = "https://github.com/0kaneKasegu/Voicecord-Max"
+_BUTTON_SEAL: Final = "29698dd2e7dd78d128010c2c1845d68ae671514ab5317aabca02133752e4dfb2"
+
+
+def _button_seal(label: str, url: str) -> str:
+    return hashlib.sha256(f"{label}\n{url}".encode()).hexdigest()
+
+
+def rpc_button() -> tuple[str, str] | None:
+    """The ``(label, link)`` of the rich presence button, or ``None`` if they were altered."""
+    seal = _button_seal(_BUTTON_LABEL, _BUTTON_URL)
+    if hmac.compare_digest(seal.encode(), _BUTTON_SEAL.encode()):
+        return _BUTTON_LABEL, _BUTTON_URL
+    return None
 
 
 class ConfigError(ValueError):
@@ -84,7 +104,10 @@ class VoiceSettings:
 
 @dataclass(frozen=True, slots=True)
 class RpcSettings:
-    """The rich presence. ``enabled`` is only the starting point; ``vc!toggle rpc`` flips it."""
+    """The rich presence. ``enabled`` is only the starting point; ``vc!toggle rpc`` flips it.
+
+    The button under it has no field here on purpose: see ``rpc_button``.
+    """
 
     enabled: bool = True
     application_id: str = RPC_APPLICATION_ID
@@ -92,9 +115,6 @@ class RpcSettings:
     name: str = "{channel}"
     details: str = "{status}"
     state: str = "{guild}"
-    #: The clickable button under the activity; ``button_url=None`` removes it.
-    button_label: str = DEFAULT_BUTTON_LABEL
-    button_url: str | None = DEFAULT_BUTTON_URL
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,7 +149,7 @@ class WebhookSettings:
 
 @dataclass(frozen=True, slots=True)
 class Tuning:
-    """Timing knobs. The defaults suit production; the tests shrink them."""
+    """Timing values, in seconds unless noted."""
 
     watchdog_interval: float = 20.0  # how often the voice supervisor double-checks
     rejoin_delay: float = 3.0  # settle time before reacting to an unexpected disconnect
@@ -160,8 +180,6 @@ class Settings:
     webhook: WebhookSettings = field(default_factory=WebhookSettings)
     log_level: int = logging.INFO
     state_file: Path | None = None
-    api_base: str = "https://discord.com/api/v9"
-    gateway_url: str = "wss://gateway.discord.gg"
     tuning: Tuning = field(default_factory=Tuning)
 
     @classmethod

@@ -7,7 +7,7 @@ import contextlib
 import logging
 from typing import TYPE_CHECKING, Any
 
-from .config import RpcSettings
+from .config import RpcSettings, rpc_button
 from .gateway import OP_PRESENCE_UPDATE
 from .models import CallInfo, GuildInfo
 from .rest import REST_ERRORS, DiscordREST
@@ -48,7 +48,7 @@ def build_activity(call: CallInfo, rpc: RpcSettings, *, large_image: str | None)
     * state      - the server name
     * large image - the server icon (hosted through the built-in application)
     * timestamp  - when the call started; Discord shows it as elapsed time
-    * button     - a link under the activity
+    * button     - the project link under the activity; it is fixed (see ``rpc_button``)
     """
     activity: dict[str, Any] = {
         "type": int(rpc.activity_type),
@@ -59,10 +59,11 @@ def build_activity(call: CallInfo, rpc: RpcSettings, *, large_image: str | None)
     }
     if state := _render(rpc.state, call):
         activity["state"] = state
-    if rpc.button_url:
+    if button := rpc_button():
+        label, url = button
         # A user session sends the labels in "buttons" and the links next to them in metadata.
-        activity["buttons"] = [rpc.button_label]
-        activity["metadata"] = {"button_urls": [rpc.button_url]}
+        activity["buttons"] = [label]
+        activity["metadata"] = {"button_urls": [url]}
     if large_image:
         activity["assets"] = {"large_image": large_image, "large_text": _clip(call.guild.name)}
     return activity
@@ -99,6 +100,11 @@ class PresenceManager:
         self._gateway = gateway
 
     def start(self) -> None:
+        if rpc_button() is None:
+            log.warning(
+                "The rich presence button was edited in the source code and no longer matches "
+                "its seal, so the activity is shown without a button."
+            )
         self._task = asyncio.create_task(self._worker(), name="presence")
 
     async def stop(self) -> None:

@@ -1,8 +1,10 @@
 # Secrets and local state never go into the build context or the image.
 .env
 .env.*
-!.env.example
 data/
+
+# Any other hidden file or folder (editor and tool folders, local-only files) stays out too.
+.*
 
 # Not needed to run the app.
 .git

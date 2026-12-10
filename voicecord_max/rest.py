@@ -10,8 +10,8 @@ from typing import Any
 
 import aiohttp
 
+from . import identity
 from .config import Secret
-from .identity import USER_AGENT
 
 log = logging.getLogger(__name__)
 
@@ -53,15 +53,14 @@ class DiscordREST:
         session: aiohttp.ClientSession,
         token: Secret,
         *,
-        base_url: str,
         retries: int = 3,
         timeout: float = 20.0,
     ) -> None:
         self._session = session
-        self._base = base_url.rstrip("/")
+        self._base = identity.API_BASE
         self._retries = retries
         self._timeout = aiohttp.ClientTimeout(total=timeout)
-        self._headers = {"Authorization": token.reveal(), "User-Agent": USER_AGENT}
+        self._headers = {"Authorization": token.reveal(), "User-Agent": identity.USER_AGENT}
 
     async def request(self, method: str, path: str, *, json: Any = None) -> Any:
         """Call the API; retries rate limits (429), server errors and network hiccups."""

@@ -13,6 +13,7 @@ from typing import Any, TypeVar
 
 import aiohttp
 
+from . import identity
 from .afk import AfkManager
 from .commands import CommandRouter
 from .config import Settings
@@ -116,7 +117,7 @@ class Application:
 
     async def _serve(self, session: aiohttp.ClientSession) -> int:
         settings = self._settings
-        rest = DiscordREST(session, settings.token, base_url=settings.api_base)
+        rest = DiscordREST(session, settings.token)
         try:
             user = await self._login(rest)
         except AuthenticationError as exc:
@@ -223,7 +224,7 @@ class Application:
         gateway = GatewayClient(
             session=session,
             token=settings.token,
-            url=settings.gateway_url,
+            url=identity.GATEWAY_URL,
             presence=presence.snapshot,
             dispatch=dispatch,
             accept=accept,
@@ -397,7 +398,7 @@ class Application:
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=15)
         failures = 0
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            rest = DiscordREST(session, settings.token, base_url=settings.api_base, retries=1)
+            rest = DiscordREST(session, settings.token, retries=1)
             try:
                 user = await rest.get_current_user()
             except (Unauthorized, Forbidden) as exc:

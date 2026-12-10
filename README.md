@@ -196,17 +196,20 @@ The profile shows the following while the account is in a call:
 - **Timer**: how long the call has lasted. It keeps counting through short reconnects and starts
   over after the account has been out of the channel for more than two minutes.
 - **Large image**: the server icon.
-- **Button**: "Voicecord Max GitHub", which opens `https://google.com`.
+- **Button**: "Voicecord Max GitHub", which opens the project page,
+  `https://github.com/0kaneKasegu/Voicecord-Max`.
 
 `vc!toggle rpc off` removes all of this from the profile and `vc!toggle rpc on` brings it back.
 The account stays in the call either way, and the choice survives a restart.
 
 Discord only lets an activity show a picture and a button that belong to an application, so the
-program carries one of its own. You do not have to create anything or enter an ID. To change what
-the button says or where it leads, edit `DEFAULT_BUTTON_LABEL` and `DEFAULT_BUTTON_URL` at the top
-of `voicecord_max/config.py` (Discord allows 32 characters for the label and an `https://` or
-`http://` link of up to 512 characters). The application ID and the button never appear in the
-webhook logs. `--check` tells you whether Discord accepted the server icon.
+program carries one of its own. You do not have to create anything or enter an ID.
+
+The button is fixed. Its label and its link are not settings: no variable, `.env` line, command or
+saved file can change them. If they are edited in the source code, the program notices, logs a
+warning and shows the activity without a button; it never shows a different one in its place. The
+application ID and the button never appear in the webhook logs. `--check` tells you whether
+Discord accepted the server icon.
 
 Discord does not show you your own buttons, so look at your profile from another account to see
 it. Some clients may not show buttons at all.
@@ -283,6 +286,8 @@ from Docker Compose:
 - Never give your token to anyone. It lets them sign in as you without the password or 2FA.
 - The token is read from the environment or the `.env` file only. It is never a command line
   argument, so it stays out of process lists and shell history. The setup hides what you type.
+- The token is only ever sent to Discord's own addresses (`discord.com` and
+  `gateway.discord.gg`). No setting points the program anywhere else.
 - Inside the program it is wrapped so it prints as `**********`. Every log line, on the console
   and in the webhook, also passes through a filter that masks the token, the webhook secret and
   anything shaped like a Discord token.
@@ -338,14 +343,13 @@ installs the dependencies listed in `pyproject.toml` when they changed, and repl
   how this works at any time. The program keeps its footprint small (one gateway session like a
   browser tab, no audio connection, polite reconnects), which lowers the risk but does not remove
   it. Read the [disclaimer](#disclaimer).
-- **Only tested against a local imitation of Discord, on Linux.** The test suite runs the whole
-  program against a fake gateway and REST server (`tests/fake_discord.py`), including
-  disconnects, moved sessions, rejected tokens, AFK replies and webhook failures. It has not been
-  run against the real service. Discord does not document user-account behavior, so details may
-  differ. `--check` and the logs are the first places to look.
+- **Discord does not document user-account behavior.** The program connects the way Discord's
+  web client does, so details can differ or change without notice. Signing in and joining a voice
+  channel have been seen working on a real account. AFK replies, commands in large servers and the
+  button have not been checked as thoroughly. `--check` and the logs are the first places to look.
 - **Windows and macOS.** The launcher and the code avoid anything specific to Linux, and the
-  Windows-only parts are covered by tests that imitate Windows, but `start.bat` and `run.py` were
-  not run on a real Windows or macOS computer.
+  Windows-only parts have unit tests, but `start.bat` and `run.py` were not run on a real Windows
+  or macOS computer.
 - **Commands and AFK replies in servers.** A user session may not receive every message of a
   large server (not checked against the real service). A direct message or a private channel is
   the safe choice for commands, and direct messages are the most dependable way to be answered
@@ -357,8 +361,8 @@ installs the dependencies listed in `pyproject.toml` when they changed, and repl
   program retries with a growing delay.
 - **Stage channels.** The account joins as a listener. It never asks to speak.
 - **The button.** It is sent the way user-account libraries send rich presence buttons. Discord
-  does not document that, and it was only tried against the local imitation of Discord. If it does
-  not appear, look from another account.
+  does not document that, and how it looks on a profile has not been checked. If it does not
+  appear, look from another account.
 - **One account.** This is built for a single account and a single channel at a time.
 
 ## Troubleshooting
@@ -372,7 +376,7 @@ installs the dependencies listed in `pyproject.toml` when they changed, and repl
 | `Could not install the dependencies` | No internet connection, or a proxy is in the way. Fix that and start again; if it keeps failing, delete the `.venv` folder first. |
 | `Join not confirmed` in the log | No permission to connect, a full channel, or the wrong channel. Run `--check`. |
 | No server icon | Discord refused the image. `--check` says so. |
-| No button on the profile | You are looking at your own profile (Discord hides your buttons from you), the rich presence is off (`vc!toggle rpc on`), or the client does not show buttons. |
+| No button on the profile | You are looking at your own profile (Discord hides your buttons from you), the rich presence is off (`vc!toggle rpc on`), the client does not show buttons, or the button was edited in the source code (the log says so). |
 | Commands do nothing | Wrong prefix (it is `vc!`), or the message was not written by the account itself. Try a direct message. |
 | Nobody gets an AFK reply | AFK is off or the auto-reply is off (`vc!afk` shows both), the message was neither a direct message nor a mention of you, that person was already answered in the last 5 minutes, or the chat does not allow replies. |
 | `vc!afk clear` is refused | It is within 30 seconds of `vc!afk set`. The answer says how many seconds are left. |
@@ -403,7 +407,7 @@ configuration keeps working, but most of it is now ignored without an error:
 
 ```bash
 uv sync --extra dev
-uv run pytest -q                   # the whole suite, against the fake Discord
+uv run pytest -q
 uv run ruff check . && uv run ruff format --check .
 uv run mypy
 ```
@@ -421,9 +425,9 @@ uv run mypy
 | `commands.py` | The owner-only chat commands. |
 | `webhook.py`, `logging_setup.py`, `redact.py` | Webhook logs, console logging, secret masking. |
 | `store.py` | The small state file. |
-| `models.py`, `identity.py`, `utils.py` | Plain data objects, how the client introduces itself to Discord, small helpers. |
+| `models.py`, `identity.py`, `utils.py` | Plain data objects, Discord's addresses and how the client introduces itself, small helpers. |
 | `app.py`, `__main__.py` | Wiring, shutdown, `--check` and the command line. |
 
-The built-in values (button, application, timings, AFK limits) are the constants and dataclass
-defaults in `voicecord_max/config.py`. Exit codes: `0` clean stop, `1` unexpected error or a failed
+The built-in values (application, timings, AFK limits) are the constants and dataclass defaults
+in `voicecord_max/config.py`. Exit codes: `0` clean stop, `1` unexpected error or a failed
 check, `2` bad configuration, `3` token rejected.
