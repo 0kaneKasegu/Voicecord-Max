@@ -1,4 +1,0 @@
-# The Windows launcher needs CRLF line endings (stored as they are); the Unix one needs LF.
-*.bat -text
-*.sh text eol=lf
-run.py text eol=lf
