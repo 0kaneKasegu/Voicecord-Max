@@ -1,4 +1,4 @@
-"""Configuration, read from environment variables (optionally via a ``.env`` file)."""
+"""Configuration: three settings (environment or ``.env`` file); everything else is built in."""
 
 from __future__ import annotations
 
@@ -9,32 +9,38 @@ import re
 import stat
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from enum import IntEnum, StrEnum
+from enum import IntEnum
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
 
-from .utils import parse_channel_ref, validate_template
+from .utils import parse_channel_ref
 
-TEMPLATE_FIELDS = ("channel", "guild", "status", "kind")
+#: The only settings a user can change; ``.env.example`` lists exactly these.
+EDITABLE_SETTINGS = ("DISCORD_TOKEN", "VOICE_CHANNEL_ID", "WEBHOOK_URL")
 
 _WEBHOOK_URL = re.compile(
     r"^https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api/webhooks/\d+/[\w-]+/?$"
 )
-_TRUE = frozenset({"1", "true", "yes", "on", "y"})
-_FALSE = frozenset({"0", "false", "no", "off", "n"})
-_DISABLED = frozenset({"off", "none", "false", "0", "no"})
 
+# -- built-in values (not settings) ------------------------------------------------------------
+
+#: The Discord application behind the rich presence. It only lets Discord host the server icon
+#: and show the button; it is public, so it is a built-in value and never printed or logged.
+RPC_APPLICATION_ID = "1520269107193319505"
 DEFAULT_BUTTON_LABEL = "Voicecord Max GitHub"
 DEFAULT_BUTTON_URL = "https://google.com"
-BUTTON_LABEL_LIMIT = 32  # Discord's limits for the button of a rich presence
-BUTTON_URL_LIMIT = 512
+#: Remembers what the commands changed (channel, mute, deafen, rich presence, AFK) across restarts.
+STATE_FILE = Path("data") / "state.json"
 
 
 class ConfigError(ValueError):
     """The configuration is missing something or contains an invalid value."""
+
+
+class MissingTokenError(ConfigError):
+    """``DISCORD_TOKEN`` is not set: the one thing the setup wizard can fix by asking."""
 
 
 class Secret:
@@ -58,33 +64,6 @@ class Secret:
         return bool(self._value)
 
 
-class Status(StrEnum):
-    ONLINE = "online"
-    IDLE = "idle"
-    DND = "dnd"
-
-
-_STATUS_ALIASES = {
-    "online": Status.ONLINE,
-    "active": Status.ONLINE,
-    "idle": Status.IDLE,
-    "away": Status.IDLE,
-    "dnd": Status.DND,
-    "donotdisturb": Status.DND,
-    "do-not-disturb": Status.DND,
-    "do_not_disturb": Status.DND,
-    "busy": Status.DND,
-}
-
-
-def parse_status(raw: str) -> Status:
-    """Map ``online`` / ``idle`` / ``dnd`` (and a few friendly aliases) to a ``Status``."""
-    try:
-        return _STATUS_ALIASES[raw.strip().lower().replace(" ", "")]
-    except KeyError:
-        raise ValueError(f"unknown status {raw!r}; use online, idle or dnd") from None
-
-
 class ActivityType(IntEnum):
     PLAYING = 0
     LISTENING = 2
@@ -104,24 +83,33 @@ class VoiceSettings:
 
 
 @dataclass(frozen=True, slots=True)
-class PresenceSettings:
-    status: Status = Status.ONLINE
-    #: Tells Discord whether the session counts as "away from keyboard".
-    afk: bool = False
-
-
-@dataclass(frozen=True, slots=True)
 class RpcSettings:
+    """The rich presence. ``enabled`` is only the starting point; ``vc!toggle rpc`` flips it."""
+
     enabled: bool = True
-    application_id: str | None = None
+    application_id: str = RPC_APPLICATION_ID
     activity_type: ActivityType = ActivityType.PLAYING
     name: str = "{channel}"
     details: str = "{status}"
     state: str = "{guild}"
-    #: The clickable button under the activity. It is only sent together with an application ID;
-    #: ``button_url=None`` removes it.
+    #: The clickable button under the activity; ``button_url=None`` removes it.
     button_label: str = DEFAULT_BUTTON_LABEL
     button_url: str | None = DEFAULT_BUTTON_URL
+
+
+@dataclass(frozen=True, slots=True)
+class AfkSettings:
+    """The AFK auto-reply. ``auto_reply`` is only the starting point; ``vc!toggle autoreply``."""
+
+    auto_reply: bool = True
+    #: Seconds after ``afk set`` during which ``afk clear`` is refused.
+    clear_grace: float = 30.0
+    #: One automatic reply per person per chat within this many seconds.
+    reply_cooldown: float = 300.0
+    #: Never send more than this many automatic replies in any minute, in total.
+    max_replies_per_minute: int = 5
+    #: Longest AFK text, in characters.
+    max_message_length: int = 200
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,8 +154,8 @@ class Tuning:
 class Settings:
     token: Secret
     voice: VoiceSettings = field(default_factory=VoiceSettings)
-    presence: PresenceSettings = field(default_factory=PresenceSettings)
     rpc: RpcSettings = field(default_factory=RpcSettings)
+    afk: AfkSettings = field(default_factory=AfkSettings)
     commands: CommandSettings = field(default_factory=CommandSettings)
     webhook: WebhookSettings = field(default_factory=WebhookSettings)
     log_level: int = logging.INFO
@@ -178,239 +166,71 @@ class Settings:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Settings:
-        get = _Env(env)
-
-        token = get.text("DISCORD_TOKEN")
+        """Read the three editable settings; every other value is a built-in default."""
+        token = _text(env, "DISCORD_TOKEN")
         if token is None:
-            raise ConfigError("DISCORD_TOKEN is not set. Copy .env.example to .env and fill it in.")
+            raise MissingTokenError(
+                "DISCORD_TOKEN is not set. Run 'voicecord-max --setup' (or 'python run.py "
+                "--setup'), or copy .env.example to .env and fill it in."
+            )
         if re.search(r"\s", token):
             raise ConfigError("DISCORD_TOKEN must not contain spaces or line breaks.")
 
         channel_id = None
-        if (channel_raw := get.text("VOICE_CHANNEL_ID")) is not None:
+        if (channel_raw := _text(env, "VOICE_CHANNEL_ID")) is not None:
             channel_id = parse_channel_ref(channel_raw)
             if channel_id is None:
                 raise ConfigError(
                     "VOICE_CHANNEL_ID must be a channel ID, a <#mention> or a channel link."
                 )
 
-        try:
-            status = parse_status(get.text("STATUS") or "online")
-        except ValueError as exc:
-            raise ConfigError(f"STATUS: {exc}") from exc
-
-        webhook_url = get.text("WEBHOOK_URL")
+        webhook_url = _text(env, "WEBHOOK_URL")
         if webhook_url is not None and not _WEBHOOK_URL.match(webhook_url):
             raise ConfigError("WEBHOOK_URL is not a valid Discord webhook URL.")
 
-        application_id = get.text("RPC_APPLICATION_ID")
-        if application_id is not None and not application_id.isdigit():
-            raise ConfigError("RPC_APPLICATION_ID must be the numeric Application ID.")
-        try:
-            activity_type = ActivityType[(get.text("RPC_ACTIVITY_TYPE") or "playing").upper()]
-        except KeyError:
-            raise ConfigError(
-                "RPC_ACTIVITY_TYPE must be playing, listening, watching or competing."
-            ) from None
-        rpc_defaults = RpcSettings()
-        templates = {
-            name: get.text(f"RPC_{name.upper()}") or getattr(rpc_defaults, name)
-            for name in ("name", "details", "state")
-        }
-        for name, template in templates.items():
-            try:
-                validate_template(template, TEMPLATE_FIELDS, label=f"RPC_{name.upper()}")
-            except ValueError as exc:
-                raise ConfigError(str(exc)) from exc
-
-        button_label = get.text("RPC_BUTTON_LABEL") or DEFAULT_BUTTON_LABEL
-        if len(button_label) > BUTTON_LABEL_LIMIT:
-            raise ConfigError(
-                f"RPC_BUTTON_LABEL is {len(button_label)} characters long; "
-                f"Discord allows at most {BUTTON_LABEL_LIMIT}."
-            )
-        button_raw = get.text("RPC_BUTTON_URL")
-        if button_raw is None:
-            button_url: str | None = DEFAULT_BUTTON_URL
-        elif button_raw.lower() in _DISABLED:
-            button_url = None
-        else:
-            button_url = _parse_button_url(button_raw)
-
-        channel_ids = []
-        for item in re.split(r"[,\s]+", get.text("COMMAND_CHANNEL_IDS") or ""):
-            if not item:
-                continue
-            parsed = parse_channel_ref(item)
-            if parsed is None:
-                raise ConfigError(f"COMMAND_CHANNEL_IDS: {item!r} is not a channel ID.")
-            channel_ids.append(parsed)
-
-        prefix = get.text("COMMAND_PREFIX") or CommandSettings().prefix
-
-        state_raw = get.text("STATE_FILE")
-        if state_raw is None:
-            state_file: Path | None = Path("data/state.json")
-        elif state_raw.lower() in _DISABLED:
-            state_file = None
-        else:
-            state_file = Path(state_raw).expanduser()
-
-        moved = get.choice("ON_MOVED", "return", ("return", "follow"))
-        on_moved: Literal["return", "follow"] = "follow" if moved == "follow" else "return"
-
         return cls(
             token=Secret(token),
-            voice=VoiceSettings(
-                channel_id=channel_id,
-                self_mute=get.boolean("SELF_MUTE", False),
-                self_deaf=get.boolean("SELF_DEAF", False),
-                on_moved=on_moved,
-                yield_to_other_sessions=get.boolean("YIELD_TO_OTHER_SESSIONS", True),
-            ),
-            presence=PresenceSettings(status=status, afk=get.boolean("PRESENCE_AFK", False)),
-            rpc=RpcSettings(
-                enabled=get.boolean("RPC_ENABLED", True),
-                application_id=application_id,
-                activity_type=activity_type,
-                name=templates["name"],
-                details=templates["details"],
-                state=templates["state"],
-                button_label=button_label,
-                button_url=button_url,
-            ),
-            commands=CommandSettings(
-                enabled=get.boolean("COMMANDS_ENABLED", True),
-                prefix=prefix,
-                channel_ids=frozenset(channel_ids),
-                delete_after=get.number("COMMAND_DELETE_AFTER", 5.0),
-            ),
-            webhook=WebhookSettings(
-                url=Secret(webhook_url) if webhook_url else None,
-                level=get.level("WEBHOOK_LEVEL", logging.INFO),
-                username=get.text("WEBHOOK_USERNAME") or WebhookSettings().username,
-            ),
-            log_level=get.level("LOG_LEVEL", logging.INFO),
-            state_file=state_file,
+            voice=VoiceSettings(channel_id=channel_id),
+            webhook=WebhookSettings(url=Secret(webhook_url) if webhook_url else None),
+            state_file=STATE_FILE,
         )
 
     def fingerprint(self) -> str:
-        """Identifies the configured starting point; saved state is dropped if it changes."""
-        basis = "|".join(
-            str(part)
-            for part in (
-                self.voice.channel_id,
-                self.presence.status.value,
-                self.voice.self_mute,
-                self.voice.self_deaf,
-            )
-        )
+        """Identifies the configured channel; saved state is dropped if it changes.
+
+        The basis keeps the shape older versions used (channel, status, mute, deafen) with the
+        values those settings always have now, so the state files they wrote still load.
+        """
+        basis = f"{self.voice.channel_id}|online|{self.voice.self_mute}|{self.voice.self_deaf}"
         return hashlib.sha256(basis.encode()).hexdigest()[:16]
 
     def secret_values(self) -> list[str]:
         """Every value that must never appear in logs."""
-        values = [self.token.reveal()]
+        values = [self.token.reveal(), self.rpc.application_id]
         if self.webhook.url:
             url = self.webhook.url.reveal()
             values += [url, url.rstrip("/").rsplit("/", 1)[-1]]
         return values
 
     def describe(self) -> dict[str, str]:
-        """A summary that is safe to print or log (no secrets)."""
+        """The fixed part of the startup summary (no secrets)."""
         return {
-            "status": self.presence.status.value,
             "voice channel": self.voice.channel_id or "(none - waiting for a join command)",
-            "self mute / deaf": f"{self.voice.self_mute} / {self.voice.self_deaf}",
-            "rich presence": "on" if self.rpc.enabled else "off",
-            "rpc application": self.rpc.application_id or "(not set - no server icon)",
-            "rpc button": _describe_button(self.rpc),
             "commands": f"{self.commands.prefix}help" if self.commands.enabled else "off",
             "webhook logs": "on" if self.webhook.url else "off",
             "state file": str(self.state_file) if self.state_file else "off",
         }
 
 
-def _parse_button_url(raw: str) -> str:
-    """The link behind the button: an http(s) address Discord can open, without spaces."""
-    try:
-        parts = urlsplit(raw)
-        usable = parts.scheme in ("http", "https") and bool(parts.hostname)
-    except ValueError:  # an unbalanced bracket in the host, for example
-        usable = False
-    if not usable or re.search(r"\s", raw):
-        raise ConfigError(
-            "RPC_BUTTON_URL must be an http:// or https:// link without spaces (or off)."
-        )
-    if len(raw) > BUTTON_URL_LIMIT:
-        raise ConfigError(
-            f"RPC_BUTTON_URL is {len(raw)} characters long; Discord allows at most "
-            f"{BUTTON_URL_LIMIT}."
-        )
-    return raw
-
-
-def _describe_button(rpc: RpcSettings) -> str:
-    if rpc.button_url is None:
-        return "off"
-    if rpc.application_id is None:
-        return f"'{rpc.button_label}' (not shown - RPC_APPLICATION_ID is not set)"
-    return f"'{rpc.button_label}' opens {rpc.button_url}"
-
-
-class _Env:
-    """Typed accessors over a mapping of environment variables."""
-
-    def __init__(self, env: Mapping[str, str]) -> None:
-        self._env = env
-
-    def text(self, name: str) -> str | None:
-        raw = self._env.get(name)
-        if raw is None:
-            return None
-        value = raw.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1].strip()
-        return value or None
-
-    def boolean(self, name: str, default: bool) -> bool:
-        raw = self.text(name)
-        if raw is None:
-            return default
-        lowered = raw.lower()
-        if lowered in _TRUE:
-            return True
-        if lowered in _FALSE:
-            return False
-        raise ConfigError(f"{name} must be true or false (got {raw!r}).")
-
-    def number(self, name: str, default: float, *, minimum: float = 0.0) -> float:
-        raw = self.text(name)
-        if raw is None:
-            return default
-        try:
-            value = float(raw)
-        except ValueError:
-            raise ConfigError(f"{name} must be a number (got {raw!r}).") from None
-        if value < minimum:
-            raise ConfigError(f"{name} must be at least {minimum:g}.")
-        return value
-
-    def choice(self, name: str, default: str, choices: tuple[str, ...]) -> str:
-        raw = self.text(name)
-        if raw is None:
-            return default
-        if raw.lower() not in choices:
-            raise ConfigError(f"{name} must be one of: {', '.join(choices)}.")
-        return raw.lower()
-
-    def level(self, name: str, default: int) -> int:
-        raw = self.text(name)
-        if raw is None:
-            return default
-        value = logging.getLevelNamesMapping().get(raw.upper())
-        if value is None or value == logging.NOTSET:
-            raise ConfigError(f"{name} must be DEBUG, INFO, WARNING, ERROR or CRITICAL.")
-        return value
+def _text(env: Mapping[str, str], name: str) -> str | None:
+    """A trimmed value without surrounding quotes; blank means "not set"."""
+    raw = env.get(name)
+    if raw is None:
+        return None
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1].strip()
+    return value or None
 
 
 def load_environment(

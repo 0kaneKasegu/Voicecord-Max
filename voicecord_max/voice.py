@@ -31,6 +31,9 @@ from .utils import parse_channel_ref
 
 log = logging.getLogger(__name__)
 
+#: The reason recorded when Discord removes the account from voice altogether.
+_DISCONNECTED = "disconnected from voice"
+
 
 class VoiceError(Exception):
     """A problem with a voice request that is safe to show to the user."""
@@ -326,6 +329,11 @@ class VoiceKeeper:
         """A brand-new gateway session started (READY): any earlier voice state is gone."""
         if self._desired is not None and self._actual_id == self._desired.id:
             self._note_left()
+            log.warning(
+                "The connection to Discord was replaced, so the account left **%s**; rejoining.",
+                self._desired.name,
+                extra=event("\U0001f50c Voice disconnected", "warn", mention=self._user_id),
+            )
         self._actual_id = None
         self._actual_guild_id = None
         self._attempted_in_session = False
@@ -440,7 +448,7 @@ class VoiceKeeper:
             self._note_left()
         if channel_id is None:
             if self._desired_id is not None:
-                self._pending_disruption = "disconnected from voice"
+                self._pending_disruption = _DISCONNECTED
                 self._settle = True
                 self._wake.set()
         elif desired is not None and channel_id == desired.id:
@@ -452,7 +460,7 @@ class VoiceKeeper:
 
     def _on_moved(self, channel_id: str) -> None:
         if self._settings.on_moved == "follow":
-            log.info("Moved to another channel; following (ON_MOVED=follow)")
+            log.info("Moved to another channel; following")
             self._spawn(self._follow(channel_id))
         else:
             log.info("Moved to another channel by Discord or a moderator; going back")
@@ -510,7 +518,7 @@ class VoiceKeeper:
         log.error(
             "%s Staying online without a voice channel; use the join command to pick a new one.",
             reason,
-            extra=event("\u274c Voice target lost", "error"),
+            extra=event("\u274c Voice target lost", "error", mention=self._user_id),
         )
         self._desired_id = None
         self._desired = None
@@ -566,11 +574,18 @@ class VoiceKeeper:
             self._pending_disruption = None
             if self._record_disruption(reason):
                 return
-            log.warning(
-                "Rejoining after being %s",
-                reason,
-                extra=event("\U0001f501 Rejoining voice", "warn"),
-            )
+            if reason == _DISCONNECTED:
+                log.warning(
+                    "Disconnected from **%s** (kicked, dropped or the channel closed); rejoining.",
+                    desired.name,
+                    extra=event("\U0001f50c Voice disconnected", "warn", mention=self._user_id),
+                )
+            else:
+                log.warning(
+                    "Rejoining after being %s",
+                    reason,
+                    extra=event("\U0001f501 Rejoining voice", "warn"),
+                )
         await self._attempt_join(desired)
 
     async def _attempt_join(self, desired: ChannelInfo) -> None:
@@ -612,7 +627,7 @@ class VoiceKeeper:
             "use the join command to resume sooner.",
             reason,
             self._tuning.flap_cooldown / 60,
-            extra=event("\u23f8\ufe0f Auto-rejoin paused", "warn"),
+            extra=event("\u23f8\ufe0f Auto-rejoin paused", "warn", mention=self._user_id),
         )
         return True
 

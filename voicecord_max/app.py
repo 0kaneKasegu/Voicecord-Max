@@ -13,14 +13,15 @@ from typing import Any, TypeVar
 
 import aiohttp
 
+from .afk import AfkManager
 from .commands import CommandRouter
-from .config import Settings, parse_status
+from .config import Settings
 from .gateway import AuthenticationError, GatewayClient
 from .logging_setup import WebhookHandler, attach_webhook, detach_webhook, event
 from .presence import PresenceManager
 from .redact import Redactor
 from .rest import REST_ERRORS, DiscordREST, Forbidden, Unauthorized
-from .store import PersistedState, StateStore
+from .store import AfkRecord, PersistedState, StateStore
 from .utils import Backoff, format_duration
 from .voice import VoiceError, VoiceKeeper, lookup_channel
 from .webhook import WebhookSink
@@ -50,6 +51,7 @@ class _Runtime:
     gateway: GatewayClient
     voice: VoiceKeeper
     presence: PresenceManager
+    afk: AfkManager
     commands: CommandRouter
 
 
@@ -66,10 +68,20 @@ class Application:
         self._stop.set()
 
     def install_signal_handlers(self) -> None:
+        """Stop cleanly on Ctrl+C and on ``SIGTERM`` (``docker stop``), on every platform."""
         loop = asyncio.get_running_loop()
+
+        def on_signal(*_: object) -> None:
+            with contextlib.suppress(RuntimeError):  # the loop has closed: already exiting
+                loop.call_soon_threadsafe(self.request_stop)
+
         for sig in (signal.SIGINT, signal.SIGTERM):
-            with contextlib.suppress(NotImplementedError):  # Windows has no loop signal handlers
+            try:
                 loop.add_signal_handler(sig, self.request_stop)
+            except NotImplementedError:
+                # Windows has no loop signal handlers; a plain handler still sees Ctrl+C.
+                with contextlib.suppress(ValueError, OSError):
+                    signal.signal(sig, on_signal)
 
     # -- running -------------------------------------------------------------------------------
 
@@ -122,16 +134,17 @@ class Application:
             "voice": asyncio.create_task(runtime.voice.run(), name="voice-supervisor"),
             "stop": asyncio.create_task(self._stop.wait(), name="stop-request"),
         }
-        details = "\n".join(f"{key}: {value}" for key, value in settings.describe().items())
         log.info(
             "Logged in as %s\n%s",
             account,
-            details,
+            self._summary(runtime),
             extra=event(f"{_ICON_START} Voicecord Max started", "success"),
         )
         try:
             await asyncio.wait(tasks.values(), return_when=asyncio.FIRST_COMPLETED)
-            return self._exit_code(tasks["gateway"], tasks["voice"])
+            # A crash while the account was meant to be in voice pings its owner.
+            mention = user_id if runtime.voice.desired_channel_id is not None else None
+            return self._exit_code(tasks["gateway"], tasks["voice"], mention)
         finally:
             log.info("Stopping", extra=event(f"{_ICON_STOP} Voicecord Max stopping", "info"))
             await self._shutdown(runtime, tasks)
@@ -142,18 +155,17 @@ class Application:
 
         channel_id = settings.voice.channel_id
         muted, deafened = settings.voice.self_mute, settings.voice.self_deaf
-        status = settings.presence.status
+        rpc_enabled, auto_reply = settings.rpc.enabled, settings.afk.auto_reply
+        afk_note: AfkRecord | None = None
         if (saved := store.load()) is not None:
             channel_id, muted, deafened = saved.channel_id, saved.self_mute, saved.self_deaf
-            with contextlib.suppress(ValueError):
-                status = parse_status(saved.status)
+            rpc_enabled, auto_reply, afk_note = saved.rpc_enabled, saved.auto_reply, saved.afk
             log.info("Restored the choices made with commands before the last restart")
 
         presence = PresenceManager(
             rest=rest,
             rpc=settings.rpc,
-            status=status,
-            afk=settings.presence.afk,
+            rpc_enabled=rpc_enabled,
             debounce=settings.tuning.presence_debounce,
         )
 
@@ -167,7 +179,9 @@ class Application:
                 return str(data.get("user_id")) == user_id
             if name == "MESSAGE_CREATE":
                 author = data.get("author")
-                return isinstance(author, dict) and str(author.get("id")) == user_id
+                if isinstance(author, dict) and str(author.get("id")) == user_id:
+                    return True  # a command, perhaps
+                return afk.wants(data)  # a message that deserves an AFK reply
             if name == "GUILD_CREATE":
                 return _has_own_voice_state(data, user_id)
             if name == "READY_SUPPLEMENTAL":
@@ -203,7 +217,8 @@ class Application:
             elif name in _STRUCTURE_EVENTS:
                 voice.on_structure_event(name, data)
             elif name == "MESSAGE_CREATE":
-                commands.on_message(data)
+                commands.on_message(data)  # ignores everybody but the owner
+                afk.on_message(data)  # ignores the owner
 
         gateway = GatewayClient(
             session=session,
@@ -222,7 +237,9 @@ class Application:
                     channel_id=voice.desired_channel_id,
                     self_mute=voice.muted,
                     self_deaf=voice.deafened,
-                    status=presence.status.value,
+                    rpc_enabled=presence.rpc_enabled,
+                    auto_reply=afk.auto_reply,
+                    afk=afk.afk,
                 )
             )
 
@@ -239,13 +256,23 @@ class Application:
             on_state_change=persist,
         )
 
+        afk = AfkManager(
+            rest=rest,
+            settings=settings.afk,
+            user_id=user_id,
+            auto_reply=auto_reply,
+            afk=afk_note,
+            on_state_change=persist,
+        )
+
         started = time.monotonic()
 
         def describe() -> str:
             ping = f"{gateway.latency * 1000:.0f} ms" if gateway.latency is not None else "n/a"
             return (
                 f"{voice.describe()}\n"
-                f"status: {presence.status.value}\n"
+                f"rich presence: {'on' if presence.rpc_enabled else 'off'}\n"
+                f"{afk.describe()}\n"
                 f"gateway ping: {ping}, running for {format_duration(time.monotonic() - started)}"
             )
 
@@ -255,10 +282,27 @@ class Application:
             rest=rest,
             voice=voice,
             presence=presence,
+            afk=afk,
             describe=describe,
             on_state_change=persist,
         )
-        return _Runtime(gateway, voice, presence, commands)
+        return _Runtime(gateway, voice, presence, afk, commands)
+
+    def _summary(self, runtime: _Runtime) -> str:
+        """The startup message: what is on right now. No secrets, no application ID, no links."""
+        fixed = self._settings.describe()
+        note = runtime.afk.afk
+        lines = {
+            "voice channel": runtime.voice.desired_channel_id or fixed["voice channel"],
+            "self mute / deaf": f"{runtime.voice.muted} / {runtime.voice.deafened}",
+            "rich presence": "on" if runtime.presence.rpc_enabled else "off",
+            "afk": "off" if note is None else f"on: {note.message}" if note.message else "on",
+            "afk auto-reply": "on" if runtime.afk.auto_reply else "off",
+            "commands": fixed["commands"],
+            "webhook logs": fixed["webhook logs"],
+            "state file": fixed["state file"],
+        }
+        return "\n".join(f"{key}: {value}" for key, value in lines.items())
 
     async def _unless_stopped(self, work: Awaitable[_T]) -> _T | None:
         """Await *work*, giving up (``None``) as soon as a stop is requested."""
@@ -290,18 +334,23 @@ class Application:
                     await asyncio.wait_for(self._stop.wait(), delay)
         return None
 
-    def _exit_code(self, gateway_task: asyncio.Task[Any], voice_task: asyncio.Task[Any]) -> int:
+    def _exit_code(
+        self,
+        gateway_task: asyncio.Task[Any],
+        voice_task: asyncio.Task[Any],
+        mention: str | None = None,
+    ) -> int:
         if self._stop.is_set():
             return EXIT_OK
         if gateway_task.done() and not gateway_task.cancelled():
             exc = gateway_task.exception()
             if isinstance(exc, AuthenticationError):
-                return self._auth_failed(str(exc))
+                return self._auth_failed(str(exc), mention)
             if exc is not None:
                 log.critical(
                     "The gateway connection cannot be recovered: %s",
                     exc,
-                    extra=event("\u274c Voicecord Max crashed", "error"),
+                    extra=event("\u274c Voicecord Max crashed", "error", mention=mention),
                 )
                 return EXIT_ERROR
         if voice_task.done() and not voice_task.cancelled():
@@ -310,23 +359,24 @@ class Application:
                 log.critical(
                     "The voice supervisor crashed",
                     exc_info=exc,
-                    extra=event("\u274c Voicecord Max crashed", "error"),
+                    extra=event("\u274c Voicecord Max crashed", "error", mention=mention),
                 )
                 return EXIT_ERROR
         return EXIT_OK
 
     @staticmethod
-    def _auth_failed(reason: str) -> int:
+    def _auth_failed(reason: str, mention: str | None = None) -> int:
         log.critical(
             "%s. Check DISCORD_TOKEN: the password may have changed or the token was reset.",
             reason,
-            extra=event(f"{_ICON_LOCK} Token rejected", "error"),
+            extra=event(f"{_ICON_LOCK} Token rejected", "error", mention=mention),
         )
         return EXIT_AUTH
 
     async def _shutdown(self, runtime: _Runtime, tasks: dict[str, asyncio.Task[Any]]) -> None:
         tasks["stop"].cancel()
         await runtime.commands.close()
+        await runtime.afk.close()
         tasks["voice"].cancel()
         await asyncio.gather(tasks["voice"], return_exceptions=True)
         await runtime.voice.stop()
@@ -342,7 +392,7 @@ class Application:
     # -- configuration check ---------------------------------------------------------------------
 
     async def check(self) -> int:
-        """Verify the token, channel, webhook and rich presence image. Changes nothing."""
+        """Verify the token, channel, webhook and server icon. Changes nothing."""
         settings = self._settings
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=15)
         failures = 0
@@ -381,17 +431,7 @@ class Application:
             elif not await self._check_webhook(session):
                 failures += 1
 
-            if not settings.rpc.enabled:
-                self._say("SKIP", "rich presence", "RPC_ENABLED is off")
-            elif settings.rpc.application_id is None:
-                lacking = "no server icon" + (" and no button" if settings.rpc.button_url else "")
-                self._say(
-                    "WARN",
-                    "rich presence",
-                    f"RPC_APPLICATION_ID is not set; it will show text and the call timer, "
-                    f"but {lacking}",
-                )
-            elif icon_url is None:
+            if icon_url is None:
                 self._say("SKIP", "server icon", "no channel to take the server icon from")
             else:
                 try:
@@ -406,19 +446,8 @@ class Application:
                     self._say("FAIL", "server icon", f"the application cannot use it: {detail}")
                 else:
                     self._say("OK", "server icon", "usable in the rich presence")
-            self._check_button()
         print("All checks passed." if failures == 0 else f"{failures} check(s) failed.")
         return EXIT_OK if failures == 0 else EXIT_ERROR
-
-    def _check_button(self) -> None:
-        """Name the button that will be sent. Discord cannot test one, so this only reports."""
-        rpc = self._settings.rpc
-        if not rpc.enabled or (rpc.button_url and rpc.application_id is None):
-            return  # "rich presence" above already said what is missing
-        if rpc.button_url is None:
-            self._say("SKIP", "button", "RPC_BUTTON_URL is off")
-        else:
-            self._say("OK", "button", f"'{rpc.button_label}' opens {rpc.button_url}")
 
     async def _check_webhook(self, session: aiohttp.ClientSession) -> bool:
         url = self._settings.webhook.url

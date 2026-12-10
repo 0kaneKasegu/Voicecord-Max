@@ -16,12 +16,13 @@ PACKAGE_LOGGER = "voicecord_max"
 WEBHOOK_LOGGER = "voicecord_max.webhook"
 
 
-def event(title: str, style: str | None = None) -> dict[str, Any]:
+def event(title: str, style: str | None = None, *, mention: str | None = None) -> dict[str, Any]:
     """``extra=`` for a log call that should show up as a titled, coloured webhook embed.
 
     *style* is one of ``success``, ``info``, ``warn``, ``error``; by default it follows the level.
+    *mention* is the ID of a user the webhook message should ping (the owner's own alerts).
     """
-    return {"embed_title": title, "embed_style": style}
+    return {"embed_title": title, "embed_style": style, "embed_mention": mention}
 
 
 class RedactingFormatter(logging.Formatter):
@@ -57,6 +58,7 @@ class WebhookHandler(logging.Handler):
                 title=getattr(record, "embed_title", None),
                 style=getattr(record, "embed_style", None),
                 text=text,
+                mention=getattr(record, "embed_mention", None),
             )
         except Exception:
             self.handleError(record)

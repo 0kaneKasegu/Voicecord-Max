@@ -1,4 +1,4 @@
-"""Status and rich presence ("RPC"): server icon, channel name, channel status, call timer."""
+"""Rich presence ("RPC"): server icon, channel name, channel status, call timer."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import contextlib
 import logging
 from typing import TYPE_CHECKING, Any
 
-from .config import RpcSettings, Status
+from .config import RpcSettings
 from .gateway import OP_PRESENCE_UPDATE
 from .models import CallInfo, GuildInfo
 from .rest import REST_ERRORS, DiscordREST
@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _FIELD_LIMIT = 128  # Discord truncates activity text beyond this
+_STATUS = "online"  # the account always shows as online; there is no status setting
 _ASSET_RETRY_AFTER = 600.0  # seconds before retrying an icon Discord refused
 
 
@@ -45,31 +46,30 @@ def build_activity(call: CallInfo, rpc: RpcSettings, *, large_image: str | None)
     * title      - the channel name
     * details    - the voice channel status (the stage topic on stage channels)
     * state      - the server name
-    * large image - the server icon (needs an application ID, see README)
+    * large image - the server icon (hosted through the built-in application)
     * timestamp  - when the call started; Discord shows it as elapsed time
-    * button     - a link under the activity (also needs the application ID)
+    * button     - a link under the activity
     """
     activity: dict[str, Any] = {
         "type": int(rpc.activity_type),
         "name": _render(rpc.name, call) or call.channel.name,
         "details": _render(rpc.details, call) or f"In a {call.channel.kind}",
         "timestamps": {"start": call.started_at_ms},
+        "application_id": rpc.application_id,
     }
     if state := _render(rpc.state, call):
         activity["state"] = state
-    if rpc.application_id:
-        activity["application_id"] = rpc.application_id
-        if rpc.button_url:
-            # A user session sends the labels in "buttons" and the links next to them in metadata.
-            activity["buttons"] = [rpc.button_label]
-            activity["metadata"] = {"button_urls": [rpc.button_url]}
+    if rpc.button_url:
+        # A user session sends the labels in "buttons" and the links next to them in metadata.
+        activity["buttons"] = [rpc.button_label]
+        activity["metadata"] = {"button_urls": [rpc.button_url]}
     if large_image:
         activity["assets"] = {"large_image": large_image, "large_text": _clip(call.guild.name)}
     return activity
 
 
 class PresenceManager:
-    """Owns the online status and the activity, and pushes changes to the gateway.
+    """Owns the rich presence (the activity) and pushes changes to the gateway.
 
     Updates are coalesced by a single worker so the last change always wins and image lookups
     can never reorder them.
@@ -80,14 +80,12 @@ class PresenceManager:
         *,
         rest: DiscordREST,
         rpc: RpcSettings,
-        status: Status,
-        afk: bool,
+        rpc_enabled: bool,
         debounce: float = 0.25,
     ) -> None:
         self._rest = rest
         self._rpc = rpc
-        self.status = status
-        self._afk = afk
+        self._rpc_enabled = rpc_enabled
         self._debounce = debounce
         self._gateway: GatewayClient | None = None
         self._call: CallInfo | None = None
@@ -96,7 +94,6 @@ class PresenceManager:
         self._task: asyncio.Task[None] | None = None
         self._assets: dict[str, str] = {}
         self._asset_failed_at: dict[str, float] = {}
-        self._warned_no_application = False
 
     def bind(self, gateway: GatewayClient) -> None:
         self._gateway = gateway
@@ -110,21 +107,26 @@ class PresenceManager:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
 
+    @property
+    def rpc_enabled(self) -> bool:
+        return self._rpc_enabled
+
     def snapshot(self) -> dict[str, Any]:
         """The presence to announce on IDENTIFY and on every update."""
         return {
-            "status": self.status.value,
+            "status": _STATUS,
             "since": None,
             "activities": [self._activity] if self._activity else [],
-            "afk": self._afk,
+            "afk": False,
         }
 
     def set_call(self, call: CallInfo | None) -> None:
         self._call = call
         self._dirty.set()
 
-    def set_status(self, status: Status) -> None:
-        self.status = status
+    def set_rpc_enabled(self, enabled: bool) -> None:
+        """Switch the rich presence on or off; the activity is pushed (or removed) right away."""
+        self._rpc_enabled = enabled
         self._dirty.set()
 
     def refresh(self) -> None:
@@ -144,31 +146,13 @@ class PresenceManager:
             await asyncio.sleep(self._debounce)
 
     async def _build(self, call: CallInfo | None) -> dict[str, Any] | None:
-        if call is None or not self._rpc.enabled:
+        if call is None or not self._rpc_enabled:
             return None
-        self._explain_missing_application(call.guild)
         return build_activity(call, self._rpc, large_image=await self._icon_asset(call.guild))
-
-    def _explain_missing_application(self, guild: GuildInfo) -> None:
-        """Say once what the rich presence lacks because there is no application ID."""
-        if self._rpc.application_id or self._warned_no_application:
-            return
-        missing = []
-        if guild.icon_url is not None:
-            missing.append("server icon")
-        if self._rpc.button_url:
-            missing.append("button")
-        if missing:
-            self._warned_no_application = True
-            log.warning(
-                "RPC_APPLICATION_ID is not set, so the rich presence has no %s. "
-                "Create an application at discord.com/developers/applications and set its ID.",
-                " and no ".join(missing),
-            )
 
     async def _icon_asset(self, guild: GuildInfo) -> str | None:
         url = guild.icon_url
-        if url is None or not self._rpc.application_id:
+        if url is None:
             return None
         if (cached := self._assets.get(url)) is not None:
             return cached

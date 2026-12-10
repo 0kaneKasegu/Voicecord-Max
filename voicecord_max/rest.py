@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+import time
 from typing import Any
 
 import aiohttp
@@ -14,6 +16,8 @@ from .identity import USER_AGENT
 log = logging.getLogger(__name__)
 
 _MAX_RATE_LIMIT_WAIT = 60.0
+_ID_IN_PATH = re.compile(r"\d{15,21}")  # snowflakes: channels, servers, applications, messages
+_DISCORD_EPOCH_MS = 1420070400000
 
 
 class DiscordHTTPError(Exception):
@@ -73,7 +77,12 @@ class DiscordREST:
                         wait = await _retry_after(response)
                         if last_attempt or wait > _MAX_RATE_LIMIT_WAIT:
                             raise DiscordHTTPError(429, f"rate limited for {wait:.0f}s")
-                        log.warning("Rate limited on %s %s; waiting %.1fs", method, path, wait)
+                        log.warning(
+                            "Rate limited on %s %s; waiting %.1fs",
+                            method,
+                            _ID_IN_PATH.sub("{id}", path),  # IDs do not belong in a log line
+                            wait,
+                        )
                         await asyncio.sleep(wait + 0.1)
                         continue
                     body = await _read_body(response)
@@ -121,6 +130,20 @@ class DiscordREST:
             if isinstance(path, str) and path:
                 return f"mp:{path}"
         return None
+
+    async def send_message(
+        self, channel_id: str, content: str, *, reply_to: str | None = None
+    ) -> None:
+        """Post a message that cannot ping anybody, optionally as a reply to *reply_to*."""
+        body: dict[str, Any] = {
+            "content": content,
+            "allowed_mentions": {"parse": [], "replied_user": False},
+            # Like the Discord apps, which send a snowflake-shaped nonce with every message.
+            "nonce": str((int(time.time() * 1000) - _DISCORD_EPOCH_MS) << 22),
+        }
+        if reply_to is not None:
+            body["message_reference"] = {"message_id": reply_to, "fail_if_not_exists": False}
+        await self.request("POST", f"/channels/{channel_id}/messages", json=body)
 
     async def delete_message(self, channel_id: str, message_id: str) -> None:
         await self.request("DELETE", f"/channels/{channel_id}/messages/{message_id}")

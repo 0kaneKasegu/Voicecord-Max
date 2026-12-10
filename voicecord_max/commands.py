@@ -10,11 +10,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from .config import CommandSettings, parse_status
+from .afk import AfkManager
+from .config import CommandSettings
 from .logging_setup import event
 from .presence import PresenceManager
 from .rest import REST_ERRORS, DiscordREST
@@ -30,6 +32,10 @@ _OK_MARK = "\u2705"
 _FAIL_MARK = "\u274c"
 _ON = frozenset({"", "on", "true", "yes", "y", "1"})
 _OFF = frozenset({"off", "false", "no", "n", "0"})
+_SWITCH_WORDS = (_ON | _OFF | {"toggle"}) - {""}
+_STATUS_PREFIX = re.compile(r"^status\s*:\s*", re.IGNORECASE)  # only at the very start
+_RPC_NAMES = frozenset({"rpc", "richpresence", "presence"})
+_AUTOREPLY_NAMES = frozenset({"autoreply", "afkreply", "afkautoreply", "autoresponder"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +75,7 @@ class CommandRouter:
         rest: DiscordREST,
         voice: VoiceKeeper,
         presence: PresenceManager,
+        afk: AfkManager,
         describe: Callable[[], str],
         on_state_change: Callable[[], None],
     ) -> None:
@@ -77,6 +84,7 @@ class CommandRouter:
         self._rest = rest
         self._voice = voice
         self._presence = presence
+        self._afk = afk
         self._describe = describe
         self._on_state_change = on_state_change
         self._lock = asyncio.Lock()  # commands run one at a time, in the order they were typed
@@ -96,7 +104,10 @@ class CommandRouter:
             "switch": self._join,
             "leave": self._leave,
             "disconnect": self._leave,
-            "status": self._status,
+            "afk": self._afk_command,
+            "toggle": self._toggle,
+            "rpc": self._rpc,
+            "autoreply": self._autoreply,
             "refresh": self._refresh,
         }
 
@@ -158,16 +169,13 @@ class CommandRouter:
                 )
             else:
                 result = await self._execute(handler, call)
-        if not result.ok:
-            level = logging.WARNING
-        else:
-            level = logging.DEBUG if name == "help" else logging.INFO
+        level = logging.INFO if result.ok else logging.WARNING
         mark = _OK_MARK if result.ok else _FAIL_MARK
         log.log(
             level,
-            "Command %s: %s",
-            name,
-            result.message,
+            # The help list goes to the webhook as it is; every other answer says what it answers.
+            "%s" if result.ok and name == "help" else "Command %s: %s",
+            *((result.message,) if result.ok and name == "help" else (name, result.message)),
             extra=event(f"{mark} Command: {name}", "success" if result.ok else "warn"),
         )
         await self._reply(channel_id, message_id, result)
@@ -223,7 +231,12 @@ class CommandRouter:
                     f"`{p}join <channel id | #mention | link | name>` move to another voice or "
                     "stage channel; without an argument, rejoin the current one",
                     f"`{p}leave` leave voice but stay online",
-                    f"`{p}status [online|idle|dnd]` show or change the status",
+                    f"`{p}afk set status: <text>` go AFK: DMs and mentions get an automatic reply",
+                    f"`{p}afk clear` end AFK (only {self._afk_grace()} s after it was set)",
+                    f"`{p}afk` show the AFK state",
+                    f"`{p}toggle rpc [on|off]` switch the rich presence (also `{p}rpc`)",
+                    f"`{p}toggle autoreply [on|off]` switch the AFK auto-reply "
+                    f"(also `{p}autoreply`)",
                     f"`{p}info` what the account is doing right now",
                     f"`{p}refresh` reload channel and server details for the presence",
                 ]
@@ -296,13 +309,76 @@ class CommandRouter:
             )
         return CommandResult(True, "Not in a voice channel.")
 
-    async def _status(self, call: _Call) -> CommandResult:
-        if not call.args:
-            return CommandResult(True, f"Status is {self._presence.status.value}.")
-        status = parse_status(call.args)
-        self._presence.set_status(status)
+    async def _afk_command(self, call: _Call) -> CommandResult:
+        p = self._settings.prefix
+        words = call.args.split(None, 1)
+        action = words[0].lower() if words else ""
+        rest = words[1] if len(words) > 1 else ""
+        if action == "set":
+            record = self._afk.set(_STATUS_PREFIX.sub("", rest, count=1))
+            note = f": {record.message}" if record.message else ""
+            replies = (
+                "Anyone who messages or mentions you gets an automatic reply."
+                if self._afk.auto_reply
+                else f"Auto-reply is off, so nobody is answered (`{p}toggle autoreply on`)."
+            )
+            return CommandResult(
+                True,
+                f"You are AFK{note}. {replies} `{p}afk clear` works in {self._afk_grace()} s.",
+            )
+        if action == "clear":
+            if not self._afk.clear():
+                return CommandResult(True, "You are not AFK.")
+            return CommandResult(True, "AFK is off.")
+        if action:
+            raise ValueError(f"Use `{p}afk set status: <text>` or `{p}afk clear`.")
+        if self._afk.afk is None:
+            return CommandResult(True, f"You are not AFK. `{p}afk set status: <text>` turns it on.")
+        return CommandResult(True, self._afk.describe().replace("afk: on", "AFK is on", 1))
+
+    async def _toggle(self, call: _Call) -> CommandResult:
+        p = self._settings.prefix
+        words = call.args.lower().split()
+        switch = words.pop() if words and words[-1] in _SWITCH_WORDS else ""
+        target = re.sub(r"[\s_-]+", "", "".join(words))
+        if target in _RPC_NAMES:
+            return await self._set_rpc(switch)
+        if target in _AUTOREPLY_NAMES:
+            return await self._set_autoreply(switch)
+        what = f"`{p}toggle rpc [on|off]` or `{p}toggle autoreply [on|off]`"
+        if target:
+            raise ValueError(f"Cannot toggle {call.args!r}. Use {what}.")
+        raise ValueError(f"Toggle what? {what}.")
+
+    async def _rpc(self, call: _Call) -> CommandResult:
+        return await self._set_rpc(call.args.strip().lower())
+
+    async def _autoreply(self, call: _Call) -> CommandResult:
+        return await self._set_autoreply(call.args.strip().lower())
+
+    async def _set_rpc(self, switch: str) -> CommandResult:
+        current = self._presence.rpc_enabled
+        wanted = not current if not switch else parse_switch(switch, current)
+        self._presence.set_rpc_enabled(wanted)
         self._on_state_change()
-        return CommandResult(True, f"Status is now {status.value}.")
+        if not wanted:
+            return CommandResult(True, "Rich presence is off.")
+        if self._voice.current_call() is None:
+            return CommandResult(
+                True, "Rich presence is on. It shows once you are in a voice channel."
+            )
+        return CommandResult(True, "Rich presence is on.")
+
+    async def _set_autoreply(self, switch: str) -> CommandResult:
+        current = self._afk.auto_reply
+        wanted = not current if not switch else parse_switch(switch, current)
+        self._afk.set_auto_reply(wanted)
+        if wanted:
+            return CommandResult(True, "AFK auto-reply is on.")
+        return CommandResult(True, "AFK auto-reply is off. Nobody gets an answer while it is off.")
+
+    def _afk_grace(self) -> str:
+        return f"{self._afk.clear_grace:g}"
 
     async def _refresh(self, call: _Call) -> CommandResult:
         if not await self._voice.refresh_metadata():

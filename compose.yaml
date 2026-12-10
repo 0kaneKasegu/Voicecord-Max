@@ -7,8 +7,6 @@ services:
     # makes it restart about once a minute until DISCORD_TOKEN is fixed.
     restart: unless-stopped
     env_file: .env
-    environment:
-      STATE_FILE: /data/state.json
     volumes:
       - voicecord-max-data:/data
     # Hardening: nothing to write except /data, no extra privileges.

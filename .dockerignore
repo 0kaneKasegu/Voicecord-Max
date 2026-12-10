@@ -6,6 +6,10 @@ data/
 
 # Not needed to run the app.
 .git
+.gitattributes
+run.py
+start.sh
+start.bat
 .venv
 tests/
 uv.lock

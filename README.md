@@ -1,9 +1,9 @@
 # Voicecord Max
-<a href="https://emoji.gg/emoji/4767-voice-event"><img src="https://cdn3.emoji.gg/emojis/4767-voice-event.png" width="64" height="64" alt="Voice_Event"></a>
 
-Keeps **your own** Discord account online around the clock in a voice. While it
-is there, your profile shows the server icon, the channel name, the channel's status, how
-long the call has been going.
+Keeps **your own** Discord account online around the clock in a voice or stage channel. While it
+is there, your profile shows the server icon, the channel name, the channel's status text, how
+long the call has been going and a button. While you are away it answers direct messages and
+mentions for you.
 
 ## Disclaimer
 
@@ -26,63 +26,111 @@ Discord's [Terms of Service](https://discord.com/terms) and
 | --- | --- |
 | 24/7 in a voice channel | Reconnects and resumes the session by itself, then puts the account back in the channel. A watchdog checks every 20 seconds. |
 | Stage channels | Works like a voice channel. The account joins as a listener and never asks to speak. |
-| Keep the call while idle | There is no audio connection to time out. If Discord drops or moves the account, it goes back (`ON_MOVED=return`). |
-| Online, Idle, Do Not Disturb | `STATUS=online\|idle\|dnd` at startup, `vc!status` any time. |
-| Mute and deafen | `vc!mute`, `vc!deaf` and their opposites, or `SELF_MUTE` / `SELF_DEAF` at startup. |
+| Keep the call while idle | There is no audio connection to time out. If Discord drops or moves the account, it goes back. |
+| Mute and deafen | `vc!mute`, `vc!deaf` and their opposites. The choice survives a restart. |
 | Change voice channel | `vc!join <channel>` from any chat. The choice survives a restart. |
-| Rich presence | The title is the channel name, the first line is the channel status (the topic on a stage), the second line is the server, and the timer counts the call time. The large image is the server icon. A button under it opens a link you choose. |
-| Webhook logs | Joins, leaves, rejoins, commands, warnings and crashes go to a Discord webhook as embeds. |
+| Rich presence | The title is the channel name, the first line is the channel status (the topic on a stage), the second line is the server, and the timer counts the call time. The large image is the server icon. A button sits under it. `vc!toggle rpc` switches it on and off. |
+| AFK auto-reply | `vc!afk set status: gone for a day` makes direct messages and mentions get an automatic answer until you `vc!afk clear`. `vc!toggle autoreply` switches the answering on and off. See [AFK auto-reply](#afk-auto-reply). |
+| Webhook logs | Joins, leaves, rejoins, commands, AFK replies, warnings and crashes go to a Discord webhook as embeds. It pings you when the account is disconnected from voice. |
+| Easy install | One command on Windows, macOS and Linux. It sets itself up and asks three questions. |
 | Secure | The token comes from the environment only and is masked in every log line. Only your own messages can issue commands. See [Security](#security). |
 
 ## Quick start
 
-You need Python 3.11 or newer.
+You need **Python 3.11 or newer** and nothing else. Get it from
+<https://www.python.org/downloads/> (on Windows, tick "Add python.exe to PATH" in the installer).
+
+1. Download the project: `git clone https://github.com/0kaneKasegu/voicekeeper.git`, or on GitHub
+   choose Code, then Download ZIP, and unpack it.
+2. Open the project folder and start it:
+
+| System | How |
+| --- | --- |
+| Windows | Double-click `start.bat`. |
+| macOS, Linux | Run `./start.sh` in a terminal (or `sh start.sh`). |
+| Anywhere else | Run `python run.py` (`python3 run.py` where `python` is not Python 3). |
+
+The first start does everything. It creates a private `.venv` folder inside the project, installs
+the two libraries it needs into it (this needs an internet connection), asks three questions (your
+token, a voice channel, a webhook) and saves the answers in a `.env` file, then connects. Every
+later start goes straight to connecting. Nothing is installed system-wide: delete the folder and it
+is gone. Press Ctrl+C to stop it.
+
+You can add these to any of the three commands:
 
 ```bash
-python -m venv .venv && . .venv/bin/activate
-pip install .                      # or, with uv: uv sync
-
-cp .env.example .env
-chmod 600 .env                     # the token lives in this file
-$EDITOR .env                       # at least DISCORD_TOKEN and VOICE_CHANNEL_ID
-
-voicecord-max --check              # signs in, looks at the channel, the webhook and the icon
-voicecord-max                      # runs until you press Ctrl+C
+python run.py --setup    # ask the three questions again and save the answers
+python run.py --check    # sign in, look at the channel, the webhook and the icon, then exit
+python run.py --version
 ```
 
-`--check` prints one line per item (`[ OK ]`, `[FAIL]`, `[SKIP]`, `[WARN]`), never the token, and
-exits with a non-zero code if something is wrong. Run it after every change to the settings.
+`--check` prints one line per item (`[ OK ]`, `[FAIL]`, `[SKIP]`), never the token, and exits with
+a non-zero code if something is wrong. Run it after every change to the settings.
 
-To keep it running when you close the terminal, use [Docker](#running-it-24-7) or any process
+Prefer pip? `pip install .` installs the same program as the `voicecord-max` command, which takes
+the same options, reads `.env` from the folder you run it in, and asks the questions on the first
+run just like `run.py`.
+
+To keep it running when you close the terminal, use [Docker](#running-it-247) or any process
 manager of your choice.
+
+## How to get your Discord token
+
+The token is the key your account uses to sign in, and Voicecord Max needs the token of **your
+own** account. Look it up in a web browser on a computer (Chrome, Edge, Firefox, Brave); the
+Discord phone apps do not have the developer tools used below.
+
+1. Open <https://discord.com/app> in the browser and log in.
+2. Open the developer tools: press `F12`, or `Ctrl`+`Shift`+`I` (`Cmd`+`Option`+`I` on a Mac).
+3. Click the **Network** tab. If it is empty, reload the page with the tools still open.
+4. Type `/api` in the filter box, then click a different channel or server in Discord so that
+   requests show up in the list.
+5. Click one of the requests (a `GET` or `POST` to `discord.com/api`; any will do) and open its
+   **Headers** tab. Scroll to **Request Headers** and find the line `authorization`. If a request
+   has no such line, click another one.
+6. The long value after `authorization:` is your token. Right-click it and choose Copy value, or
+   select it and copy it. It is one string of letters, digits, `.`, `-` and `_`, with no spaces.
+7. Paste it when the setup asks for the token (what you type is hidden), or put it in the `.env`
+   file after `DISCORD_TOKEN=`, without quotes.
+
+Things to know:
+
+- The steps only look at a request your browser made anyway. They run no code. Never paste code
+  into the browser's console because somebody told you to: that is how accounts get stolen.
+- The token is as powerful as your password and skips 2FA. Keep it in `.env` or in your host's
+  variables only. Do not post it, commit it or put it in a screenshot. Voicecord Max never prints
+  it.
+- A token stops working when you change your password or Discord ends that session. The program
+  then stops with `Token rejected` and exit code 3. Get a new token the same way.
+- Use the token of the account that should stay in voice, not a bot token. A bot token will not
+  work here.
 
 ## Settings
 
-Everything is configured through environment variables. A `.env` file in the working directory is
-read as well (`--env-file` picks another one); real environment variables win over the file. A
-blank value means "use the default". `.env.example` lists every setting with comments.
+Three settings, and no others:
 
-| Variable | Default | Meaning |
+| Setting | Required | Meaning |
 | --- | --- | --- |
-| `DISCORD_TOKEN` | required | Token of your own account. |
-| `VOICE_CHANNEL_ID` | none | Channel to stay in: an ID, a `<#mention>` or a channel link. Without it the account stays out of voice until you use `vc!join`. |
-| `STATUS` | `online` | `online`, `idle` or `dnd`. `do-not-disturb`, `busy` and `away` work too. |
-| `SELF_MUTE`, `SELF_DEAF` | `false` | Join muted or deafened. Deafened implies muted. |
-| `PRESENCE_AFK` | `false` | Report the session as AFK. Leave it off: Discord can move AFK sessions to the server's AFK channel. |
-| `ON_MOVED` | `return` | When someone moves the account: `return` goes back, `follow` stays where it was moved. |
-| `YIELD_TO_OTHER_SESSIONS` | `true` | Step aside while another device of yours is in voice, and rejoin when it leaves. |
-| `RPC_ENABLED` | `true` | Show the rich presence. |
-| `RPC_ACTIVITY_TYPE` | `playing` | `playing`, `listening`, `watching` or `competing`. This is the verb in front of the title. |
-| `COMMANDS_ENABLED` | `true` | Turn the chat commands on or off. |
-| `COMMAND_PREFIX` | `vc!` | What a command message starts with. |
-| `COMMAND_CHANNEL_IDS` | any chat | Comma separated chats where commands are accepted. |
-| `COMMAND_DELETE_AFTER` | `5` | Seconds until an answered command message is deleted. `0` keeps it. |
-| `WEBHOOK_URL` | none | Enables webhook logs, see [Webhook logs](#webhook-logs). |
-| `WEBHOOK_LEVEL` | `INFO` | Lowest level sent to the webhook: `DEBUG`, `INFO`, `WARNING` or `ERROR`. |
-| `LOG_LEVEL` | `INFO` | Console log level. |
-| `STATE_FILE` | `data/state.json` | Where choices made with commands are remembered. `off` disables it. |
+| `DISCORD_TOKEN` | yes | The token of your own account. See [How to get your Discord token](#how-to-get-your-discord-token). |
+| `VOICE_CHANNEL_ID` | no | The voice or stage channel to stay in: its ID, a `<#mention>` or a channel link. To copy an ID turn on Developer Mode (Settings, Advanced), then right-click the channel and choose Copy Channel ID. Empty: the account stays out of voice until you type `vc!join <channel>`. |
+| `WEBHOOK_URL` | no | A Discord webhook that receives the logs, see [Webhook logs](#webhook-logs). Empty: no webhook logs. |
 
-A wrong value stops the program at startup with a message naming the variable (exit code 2).
+They are kept in the `.env` file next to `run.py`. The setup writes it for you. To do it by hand,
+copy `.env.example` to `.env` and fill it in. Real environment variables win over the file, so on a
+host with its own variables screen you can skip the file. `--env-file` picks another file. A wrong
+value stops the program at startup with a message naming the setting (exit code 2).
+
+Everything else is built in, and there is nothing to configure:
+
+- The account always shows as online. There is no Online, Idle or Do Not Disturb choice.
+- Mute and deafen start off. Chat commands are on, start with `vc!`, work in any chat of your
+  account, and the command message is deleted 5 seconds after it was answered.
+- The rich presence and the AFK auto-reply start on. The `vc!toggle` commands switch them.
+- If Discord moves the account to another channel it goes back. It steps aside while another
+  device of yours is in voice and returns when that device leaves.
+- What the commands change (channel, mute, deafen, rich presence, AFK and its auto-reply switch) is
+  saved in `data/state.json` and kept across restarts. If you change `VOICE_CHANNEL_ID` in the
+  settings, the saved choices are discarded at the next start so the new setting wins.
 
 ## Chat commands
 
@@ -92,57 +140,104 @@ deleted a few seconds later.
 
 | Command | Does |
 | --- | --- |
-| `vc!help` | Lists the commands. |
-| `vc!info` | Where the account is and since when, mute and deafen, status, gateway ping and uptime. |
+| `vc!help` | Lists the commands. The list is also sent to the webhook. |
+| `vc!info` | Where the account is and since when, mute and deafen, rich presence, AFK, gateway ping and uptime. |
 | `vc!mute [on\|off\|toggle]`, `vc!unmute` | Self-mute. |
 | `vc!deaf [on\|off\|toggle]`, `vc!undeaf` | Self-deafen. Deafening also mutes, like the Discord app. |
 | `vc!join [channel]` | Move to a voice or stage channel. The argument is an ID, a `#mention`, a channel link or, inside a server, part of a channel name. Without an argument it rejoins the current one. `move` and `switch` do the same. |
 | `vc!leave` | Leave voice but stay online. `disconnect` does the same. |
-| `vc!status [online\|idle\|dnd]` | Show or change the status. |
+| `vc!afk set status: <text>` | Go AFK with a note, for example `vc!afk set status: gone for a day`. |
+| `vc!afk clear` | End AFK. Refused during the first 30 seconds after it was set. |
+| `vc!afk` | Show whether AFK is on, and the note. |
+| `vc!toggle rpc [on\|off]` | Switch the rich presence on or off. Without `on` or `off` it flips. `vc!rpc` does the same. |
+| `vc!toggle autoreply [on\|off]` | Switch the AFK auto-reply on or off. Without `on` or `off` it flips. `vc!autoreply` does the same. |
 | `vc!refresh` | Reload the channel and server details used by the rich presence. |
 
-Choices made with commands (channel, status, mute, deafen) are stored in the state file and kept
-across restarts. If you change the starting values in the settings, the saved choices are
-discarded so the new settings win.
+## AFK auto-reply
+
+`vc!afk set status: gone for a day` turns AFK on. From then on, anyone who sends you a **direct
+message** or **mentions you** (in a server or a group chat) gets one automatic answer:
+
+> I'm AFK: gone for a day (since 3 hours ago). This is an automatic reply.
+
+Discord turns the time into a live "since ..." that is correct whenever it is read. The text after
+`status:` can be up to 200 characters, and `status:` itself may be left out
+(`vc!afk set gone for a day`). Without any text the answer is just "I'm AFK (since ...)."
+
+`vc!afk clear` turns AFK off again, but not during the first **30 seconds** after it was set. In
+that time it answers "AFK was set a moment ago; it can be cleared in N s." and AFK stays on. Setting
+a new note restarts the 30 seconds.
+
+`vc!toggle autoreply off` keeps AFK on but stops all answering, and `vc!toggle autoreply on` starts
+it again. `vc!afk` shows both states. AFK, its note and the switch survive a restart.
+
+The answer is deliberately polite to everybody else and to Discord:
+
+- It goes to people only: never to bots, webhooks, system messages, message requests (the
+  "message from a stranger" inbox) or other automatic replies. Every answer ends with "This is an
+  automatic reply.", which is how two copies of this program recognise each other and never start a
+  conversation.
+- A mention only counts when it names you. `@everyone`, `@here` and role mentions do not.
+- Each person gets at most one answer per chat every 5 minutes, and the whole account sends at
+  most 5 a minute. The answer never pings anybody.
+- Your own messages never trigger it. While AFK is on, you can still use every command.
+
+Each answer is logged to the webhook ("AFK auto-reply sent") with a link to the message it
+answered.
 
 ## Rich presence
 
 The profile shows the following while the account is in a call:
 
-- **Title**: the channel name (`RPC_NAME`).
-- **Details**: the channel's status text, or the topic of a stage (`RPC_DETAILS`). When there is
-  none, it says "In a voice channel" or "In a stage channel".
-- **State**: the server name (`RPC_STATE`).
+- **Title**: the channel name.
+- **Details**: the channel's status text, or the topic of a stage. When there is none, it says "In
+  a voice channel" or "In a stage channel".
+- **State**: the server name.
 - **Timer**: how long the call has lasted. It keeps counting through short reconnects and starts
   over after the account has been out of the channel for more than two minutes.
 - **Large image**: the server icon.
+- **Button**: "Voicecord Max GitHub", which opens `https://google.com`.
 
-Discord only lets an activity show a picture that belongs to an application, so the server icon
-needs an application ID. The button is sent only together with that ID as well. This takes a
-minute and costs nothing:
+`vc!toggle rpc off` removes all of this from the profile and `vc!toggle rpc on` brings it back.
+The account stays in the call either way, and the choice survives a restart.
 
-1. Open <https://discord.com/developers/applications> and create an application (any name).
-2. Copy its **Application ID** from the General Information page.
-3. Set it as `RPC_APPLICATION_ID`.
-
-Without an ID everything else still works, only the icon and the button are left out (the log
-says so once). `voicecord-max --check` tells you whether Discord accepted the icon and names the
-button that will be sent.
+Discord only lets an activity show a picture and a button that belong to an application, so the
+program carries one of its own. You do not have to create anything or enter an ID. To change what
+the button says or where it leads, edit `DEFAULT_BUTTON_LABEL` and `DEFAULT_BUTTON_URL` at the top
+of `voicecord_max/config.py` (Discord allows 32 characters for the label and an `https://` or
+`http://` link of up to 512 characters). The application ID and the button never appear in the
+webhook logs. `--check` tells you whether Discord accepted the server icon.
 
 Discord does not show you your own buttons, so look at your profile from another account to see
 it. Some clients may not show buttons at all.
 
 ## Webhook logs
 
-1. In Discord open the server settings, then Integrations, then Webhooks, and create a webhook in
-   the channel that should receive the logs.
-2. Copy its URL into `WEBHOOK_URL`.
+1. In Discord open the settings of the channel that should receive the logs, then Integrations,
+   then Webhooks, and create a webhook.
+2. Copy the webhook's URL into `WEBHOOK_URL` (the setup asks for it).
 
 Each event arrives as an embed with a color: green for success, blue for information, orange for
 warnings and red for errors. Messages are grouped so a burst of events becomes one post, long text
 is shortened, and if Discord throttles the webhook the sender waits and retries. If the webhook is
 deleted the sender switches itself off and says so on the console. Tokens and the webhook secret
 are masked before anything is sent.
+
+**You are mentioned when something needs you.** These posts start with a ping to your account:
+
+- the account was disconnected from voice (kicked, dropped, the channel closed, or Discord
+  replaced the connection);
+- the voice channel was deleted or the account lost access to it;
+- automatic rejoining was paused after repeated forced disconnects;
+- the program crashed, or Discord rejected the token, while the account was meant to be in voice.
+
+Routine events (joins, commands, AFK replies, moves, a hand-over to another device of yours) never
+ping. The ping can only reach you: `@everyone` and roles are never allowed. To get the
+notification, create the webhook in a channel you can see and keep its notifications on for
+mentions.
+
+**`vc!help` answers in the webhook too.** The list of commands is posted there as feedback, next to
+the other logs.
 
 ## Running it 24/7
 
@@ -166,19 +261,20 @@ port.
 
 Logging in from a hosting provider's address looks unusual to Discord and can trigger its
 suspicious-login checks (a verification email, a captcha or a forced password reset). Run
-`voicecord-max --check` on the host once, and watch your email and your Discord account before you
-leave it unattended.
+`--check` on the host once, and watch your email and your Discord account before you leave it
+unattended.
 
 ### On Railway
 
-Railway finds the `Dockerfile` by itself. Give the service the same variables as `.env`
-(shared project variables work, referenced as `${{shared.NAME}}`); it needs no port and no public
-domain. Two things differ from Docker Compose:
+Railway finds the `Dockerfile` by itself. Give the service the settings as variables
+(`DISCORD_TOKEN`, and optionally `VOICE_CHANNEL_ID` and `WEBHOOK_URL`; shared project variables
+work, referenced as `${{shared.NAME}}`); it needs no port and no public domain. Two things differ
+from Docker Compose:
 
 - The container's filesystem is wiped on every deploy, so choices made with commands since the
-  last deploy are forgotten and the account starts from the variables again. To keep them, attach
-  a volume at `/data` and set `RAILWAY_RUN_UID=0` on the service: the image runs as an
-  unprivileged user and Railway mounts volumes as root.
+  last deploy (channel, mute, rich presence, AFK) are forgotten and the account starts from the
+  settings again. To keep them, attach a volume at `/data` and set `RAILWAY_RUN_UID=0` on the
+  service: the image runs as an unprivileged user and Railway mounts volumes as root.
 - Railway restarts a service that exits with an error up to ten times. A rejected token (exit
   code 3) therefore ends in a stopped service; fix `DISCORD_TOKEN` and deploy again.
 
@@ -186,44 +282,55 @@ domain. Two things differ from Docker Compose:
 
 - Never give your token to anyone. It lets them sign in as you without the password or 2FA.
 - The token is read from the environment or the `.env` file only. It is never a command line
-  argument, so it stays out of process lists and shell history.
+  argument, so it stays out of process lists and shell history. The setup hides what you type.
 - Inside the program it is wrapped so it prints as `**********`. Every log line, on the console
   and in the webhook, also passes through a filter that masks the token, the webhook secret and
   anything shaped like a Discord token.
-- The program warns at startup if `.env` can be read by other users. Run `chmod 600 .env`.
+- The setup saves `.env` readable by your user only, and the program warns at startup if `.env`
+  can be read by other users on macOS or Linux. Run `chmod 600 .env`.
 - Commands are obeyed only for messages written by your own account, checked twice. Other people
   cannot steer the account, whatever prefix they guess. Commands run one at a time and a flood of
   them is dropped.
-- Command answers never ping anybody.
-- The state file holds only the channel ID, the status and the mute and deafen flags. It is
-  created with owner-only permissions.
+- Command answers, AFK replies and webhook alerts never ping anybody but you.
+- The state file holds only the channel ID, the mute and deafen flags, the rich presence and
+  auto-reply switches and the AFK note. It is created with owner-only permissions.
 - The webhook URL is a secret too: anyone who has it can post in that channel.
-- `.env` and `data/` are in `.gitignore` and `.dockerignore`.
+- `.env`, `.venv` and `data/` are in `.gitignore` and in `.dockerignore`.
 - If you think the token leaked, change your Discord password. That invalidates every token of the
-  account. Then put the new token in `DISCORD_TOKEN`.
+  account. Then put the new token in `DISCORD_TOKEN` (`--setup` does that).
 
 ## How it works
 
 On start the program signs in to Discord's gateway with your token, as one more session of your
-account, and announces your status and rich presence. When Discord reports the session ready, it
-sends a voice state update that places the account in the channel. No audio is sent or received,
-so there is no UDP connection to maintain and almost no load. Discord shows you in the channel for
-as long as the session lives.
+account, and announces that the account is online with its rich presence. When Discord reports the
+session ready, it sends a voice state update that places the account in the channel. No audio is
+sent or received, so there is no UDP connection to maintain and almost no load. Discord shows you
+in the channel for as long as the session lives.
 
 To stay there, it:
 
 1. answers heartbeats and resumes the session after a dropped connection, or signs in again with a
    growing delay if Discord says the session is gone, and resends the voice state each time;
 2. checks every 20 seconds that Discord still has the account in the right channel, and
-   rejoins with a growing delay if it was disconnected, moved or kicked;
+   rejoins with a growing delay if it was disconnected, moved or kicked, pinging you in the webhook
+   when that happens;
 3. pauses automatic rejoining for 15 minutes if it was disrupted five times within ten minutes,
    so it cannot get into a fight with a moderator, and resumes at once on `vc!join`;
 4. steps aside while another session of your account is in voice (your phone, for example), then
    returns shortly after that session leaves;
 5. keeps retrying while Discord is unreachable.
 
+Messages that arrive on the same connection are looked at twice: a message of yours that starts
+with `vc!` is a command, and while AFK is on a direct message to you or a mention of you is
+answered once, within the limits above.
+
 A single worker applies presence changes, so the most recent change always wins and the server
 icon lookup can never reorder updates. The icon is fetched once per icon and cached.
+
+`run.py` only prepares the machine and then starts the program: it checks the Python version,
+creates `.venv` if it is missing (or rebuilds it if it was copied from another computer),
+installs the dependencies listed in `pyproject.toml` when they changed, and replaces itself with
+`python -m voicecord_max`.
 
 ## Limits and what is not verified
 
@@ -231,37 +338,66 @@ icon lookup can never reorder updates. The icon is fetched once per icon and cac
   how this works at any time. The program keeps its footprint small (one gateway session like a
   browser tab, no audio connection, polite reconnects), which lowers the risk but does not remove
   it. Read the [disclaimer](#disclaimer).
-- **Only tested against a local imitation of Discord.** The test suite runs the whole program
-  against a fake gateway and REST server (`tests/fake_discord.py`), including disconnects, moved
-  sessions, rejected tokens and webhook failures. It has not been run against the real service.
-  Discord does not document user-account behavior, so details may differ. `voicecord-max --check`
-  and the logs are the first places to look.
-- **Commands in servers.** A user session may not receive every message of a large server (not
-  checked against the real service). A direct message or a private channel is the safe choice
-  for commands.
-- **AFK channels.** If the server has an AFK channel and timeout, Discord may move an inactive
-  session there. `ON_MOVED=return` (the default) brings it back.
+- **Only tested against a local imitation of Discord, on Linux.** The test suite runs the whole
+  program against a fake gateway and REST server (`tests/fake_discord.py`), including
+  disconnects, moved sessions, rejected tokens, AFK replies and webhook failures. It has not been
+  run against the real service. Discord does not document user-account behavior, so details may
+  differ. `--check` and the logs are the first places to look.
+- **Windows and macOS.** The launcher and the code avoid anything specific to Linux, and the
+  Windows-only parts are covered by tests that imitate Windows, but `start.bat` and `run.py` were
+  not run on a real Windows or macOS computer.
+- **Commands and AFK replies in servers.** A user session may not receive every message of a
+  large server (not checked against the real service). A direct message or a private channel is
+  the safe choice for commands, and direct messages are the most dependable way to be answered
+  while AFK.
+- **AFK channels.** If the server has an AFK voice channel and timeout, Discord may move an
+  inactive session there. The program brings it back.
 - **Permissions.** The account needs permission to connect to the channel, and the channel must
   not be full. If Discord does not confirm a join, the log and the webhook say so and the
   program retries with a growing delay.
 - **Stage channels.** The account joins as a listener. It never asks to speak.
 - **The button.** It is sent the way user-account libraries send rich presence buttons. Discord
   does not document that, and it was only tried against the local imitation of Discord. If it does
-  not appear, check `RPC_APPLICATION_ID` first and look from another account.
+  not appear, look from another account.
 - **One account.** This is built for a single account and a single channel at a time.
 
 ## Troubleshooting
 
 | Symptom | Likely cause |
 | --- | --- |
-| `Configuration error: ...` and exit code 2 | The named variable has a wrong value. |
-| `Token rejected` and exit code 3 | The token is wrong, expired or revoked. Changing the password invalidates it. |
+| `Configuration error: ...` and exit code 2 | The named setting has a wrong value. Run `python run.py --setup`. |
+| `Token rejected` and exit code 3 | The token is wrong, expired or revoked. Changing the password invalidates it. Get a new one, see [How to get your Discord token](#how-to-get-your-discord-token). |
+| `Python 3.11 or newer is needed` | Install a newer Python from <https://www.python.org/downloads/>. On Windows tick "Add python.exe to PATH", then start again. |
+| `Could not create the .venv folder` on Debian or Ubuntu | Run `sudo apt install python3-venv`, then start again. |
+| `Could not install the dependencies` | No internet connection, or a proxy is in the way. Fix that and start again; if it keeps failing, delete the `.venv` folder first. |
 | `Join not confirmed` in the log | No permission to connect, a full channel, or the wrong channel. Run `--check`. |
-| No server icon | `RPC_APPLICATION_ID` is missing or Discord refused the image. `--check` shows which. |
-| No button on the profile | You are looking at your own profile (Discord hides your buttons from you), `RPC_APPLICATION_ID` is missing, or `RPC_BUTTON_URL=off`. |
-| Commands do nothing | Wrong prefix, `COMMANDS_ENABLED=false`, the chat is not in `COMMAND_CHANNEL_IDS`, or the message was not written by the account itself. Try a DM. |
-| Account ends up in the AFK channel | Keep `PRESENCE_AFK=false`. With `ON_MOVED=return` it goes back by itself. |
+| No server icon | Discord refused the image. `--check` says so. |
+| No button on the profile | You are looking at your own profile (Discord hides your buttons from you), the rich presence is off (`vc!toggle rpc on`), or the client does not show buttons. |
+| Commands do nothing | Wrong prefix (it is `vc!`), or the message was not written by the account itself. Try a direct message. |
+| Nobody gets an AFK reply | AFK is off or the auto-reply is off (`vc!afk` shows both), the message was neither a direct message nor a mention of you, that person was already answered in the last 5 minutes, or the chat does not allow replies. |
+| `vc!afk clear` is refused | It is within 30 seconds of `vc!afk set`. The answer says how many seconds are left. |
+| No ping in the webhook channel | You cannot see that channel, or it is muted for mentions. The embed is posted either way. |
+| Account ends up in the server's AFK channel | Discord moved an inactive session. It goes back by itself. |
 | `Auto-rejoin paused` | Five forced disconnects within ten minutes. Fix the cause, or use `vc!join`. |
+
+## Upgrading from 1.x
+
+Version 2 has three settings. Everything else became a built-in value, so an old `.env` or host
+configuration keeps working, but most of it is now ignored without an error:
+
+- Ignored: `STATUS`, `SELF_MUTE`, `SELF_DEAF`, `PRESENCE_AFK`, `ON_MOVED`,
+  `YIELD_TO_OTHER_SESSIONS`, `RPC_ENABLED`, `RPC_APPLICATION_ID`, `RPC_BUTTON_LABEL`,
+  `RPC_BUTTON_URL`, `RPC_ACTIVITY_TYPE`, `RPC_NAME`, `RPC_DETAILS`, `RPC_STATE`,
+  `COMMANDS_ENABLED`, `COMMAND_PREFIX`, `COMMAND_CHANNEL_IDS`, `COMMAND_DELETE_AFTER`,
+  `WEBHOOK_LEVEL`, `WEBHOOK_USERNAME`, `LOG_LEVEL` and `STATE_FILE`. You can delete them.
+- `python run.py --setup` rewrites `.env` with only the three settings that are left. Other lines
+  in that file are dropped.
+- `vc!status` and the Online, Idle and Do Not Disturb choice are gone: the account always shows as
+  online. A status saved in `data/state.json` is ignored.
+- Start muted or deafened with `vc!mute` and `vc!deaf` instead of `SELF_MUTE` and `SELF_DEAF`; the
+  choice is remembered. The same goes for `vc!toggle rpc` instead of `RPC_ENABLED`.
+- You no longer create a Discord application or enter an application ID.
+- Your saved `data/state.json` keeps working.
 
 ## Development
 
@@ -274,15 +410,20 @@ uv run mypy
 
 | Module | Purpose |
 | --- | --- |
-| `config.py` | Settings from the environment, validation, the secret wrapper. |
+| `run.py`, `start.sh`, `start.bat` | The one-command start: environment, dependencies, launch. |
+| `config.py` | The three settings, the built-in values, validation, the secret wrapper. |
+| `wizard.py` | The first-run questions and the `.env` writer. |
 | `gateway.py` | The Discord gateway connection: heartbeat, resume, reconnect. |
 | `rest.py` | The HTTP client: retries and rate limits. |
 | `voice.py` | Keeps the account in the channel: join, mute, deafen, watchdog. |
-| `presence.py` | Status and rich presence. |
+| `presence.py` | The online status and the rich presence. |
+| `afk.py` | The AFK note and its automatic replies. |
 | `commands.py` | The owner-only chat commands. |
 | `webhook.py`, `logging_setup.py`, `redact.py` | Webhook logs, console logging, secret masking. |
 | `store.py` | The small state file. |
+| `models.py`, `identity.py`, `utils.py` | Plain data objects, how the client introduces itself to Discord, small helpers. |
 | `app.py`, `__main__.py` | Wiring, shutdown, `--check` and the command line. |
 
-Exit codes: `0` clean stop, `1` unexpected error or a failed check, `2` bad configuration, `3`
-token rejected.
+The built-in values (button, application, timings, AFK limits) are the constants and dataclass
+defaults in `voicecord_max/config.py`. Exit codes: `0` clean stop, `1` unexpected error or a failed
+check, `2` bad configuration, `3` token rejected.

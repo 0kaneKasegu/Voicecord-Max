@@ -7,8 +7,17 @@ import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class AfkRecord:
+    """The AFK note as saved: its text and the unix time it was set."""
+
+    message: str
+    since: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,14 +25,17 @@ class PersistedState:
     channel_id: str | None
     self_mute: bool
     self_deaf: bool
-    status: str
+    rpc_enabled: bool = True
+    auto_reply: bool = True
+    afk: AfkRecord | None = None
 
 
 class StateStore:
-    """Saves the channel / mute / deaf / status the user last chose with a command.
+    """Saves what the user last chose with a command.
 
-    The file is tied to the configured starting point (see ``Settings.fingerprint``): if you
-    edit your configuration, the saved state is ignored so the new configuration wins.
+    That is the voice channel, mute and deafen, the rich presence and AFK auto-reply switches and
+    the AFK note. The file is tied to the configured voice channel (see ``Settings.fingerprint``):
+    if you edit it, the saved state is ignored so the new configuration wins.
     """
 
     def __init__(self, path: Path | None, fingerprint: str) -> None:
@@ -44,7 +56,9 @@ class StateStore:
                 channel_id=str(channel) if channel else None,
                 self_mute=bool(raw["self_mute"]),
                 self_deaf=bool(raw["self_deaf"]),
-                status=str(raw["status"]),
+                rpc_enabled=bool(raw.get("rpc_enabled", True)),
+                auto_reply=bool(raw.get("auto_reply", True)),
+                afk=_load_afk(raw.get("afk")),
             )
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             log.warning("Ignoring unreadable state file %s: %s", self._path, exc)
@@ -53,12 +67,18 @@ class StateStore:
     def save(self, state: PersistedState) -> None:
         if self._path is None:
             return
-        payload = {
+        payload: dict[str, Any] = {
             "fingerprint": self._fingerprint,
             "channel_id": state.channel_id,
             "self_mute": state.self_mute,
             "self_deaf": state.self_deaf,
-            "status": state.status,
+            "rpc_enabled": state.rpc_enabled,
+            "auto_reply": state.auto_reply,
+            "afk": (
+                {"message": state.afk.message, "since": state.afk.since}
+                if state.afk is not None
+                else None
+            ),
         }
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -75,3 +95,9 @@ class StateStore:
                     exc,
                 )
                 self._warned = True
+
+
+def _load_afk(raw: Any) -> AfkRecord | None:
+    if raw is None:
+        return None
+    return AfkRecord(message=str(raw["message"]), since=float(raw["since"]))

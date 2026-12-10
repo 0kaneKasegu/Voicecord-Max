@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import threading
 from collections import deque
 from datetime import UTC, datetime
@@ -36,6 +37,7 @@ _DEFAULT_TITLES = {
 _EMBEDS_PER_MESSAGE = 10
 _MAX_CHARS_PER_MESSAGE = 5000  # Discord allows 6000 across all embeds of one message
 _MAX_DESCRIPTION = 1800
+_USER_ID = re.compile(r"\d{15,21}")
 
 
 def _style_for(level: int) -> str:
@@ -71,7 +73,7 @@ class WebhookSink:
         self._redact = redactor
         self._batch_window = batch_window
         self._max_pending = max_pending
-        self._pending: deque[dict[str, Any]] = deque()
+        self._pending: deque[tuple[dict[str, Any], str | None]] = deque()
         self._dropped = 0
         self._wakeup = asyncio.Event()
         self._closed = False
@@ -92,9 +94,22 @@ class WebhookSink:
             with contextlib.suppress(TimeoutError, asyncio.CancelledError):
                 await asyncio.wait_for(self._task, grace)
 
-    def submit(self, *, level: int, title: str | None, style: str | None, text: str) -> None:
-        """Queue one event. Safe to call from any thread; never blocks."""
+    def submit(
+        self,
+        *,
+        level: int,
+        title: str | None,
+        style: str | None,
+        text: str,
+        mention: str | None = None,
+    ) -> None:
+        """Queue one event. Safe to call from any thread; never blocks.
+
+        *mention* is a user ID to ping with this event; anything but digits is ignored, so a log
+        line can never turn into an ``@everyone``.
+        """
         style = style if style in _COLORS else _style_for(level)
+        user = mention if mention is not None and _USER_ID.fullmatch(mention) else None
         embed = {
             "title": truncate(self._redact(title or _DEFAULT_TITLES[style]), 256),
             "description": truncate(self._redact(text), _MAX_DESCRIPTION),
@@ -103,17 +118,17 @@ class WebhookSink:
             "footer": {"text": "Voicecord Max"},
         }
         if threading.get_ident() == self._thread_id:
-            self._enqueue(embed)
+            self._enqueue(embed, user)
         elif self._loop is not None:
-            self._loop.call_soon_threadsafe(self._enqueue, embed)
+            self._loop.call_soon_threadsafe(self._enqueue, embed, user)
 
-    def _enqueue(self, embed: dict[str, Any]) -> None:
+    def _enqueue(self, embed: dict[str, Any], mention: str | None) -> None:
         if self._closed or self._disabled:
             return
         if len(self._pending) >= self._max_pending:
             self._pending.popleft()
             self._dropped += 1
-        self._pending.append(embed)
+        self._pending.append((embed, mention))
         self._wakeup.set()
 
     async def _run(self) -> None:
@@ -123,15 +138,16 @@ class WebhookSink:
             if not self._closed:
                 await asyncio.sleep(self._batch_window)  # let a burst of events pile up
             while self._pending or self._dropped:
-                batch = self._take_batch()
+                batch, mentions = self._take_batch()
                 if self._disabled:
                     return
-                await self._post(batch)
+                await self._post(batch, mentions)
             if self._closed:
                 return
 
-    def _take_batch(self) -> list[dict[str, Any]]:
+    def _take_batch(self) -> tuple[list[dict[str, Any]], list[str]]:
         batch: list[dict[str, Any]] = []
+        mentions: list[str] = []
         used = 0
         if self._dropped:
             notice = {
@@ -145,19 +161,25 @@ class WebhookSink:
             batch.append(notice)
             used += _embed_size(notice)
         while self._pending and len(batch) < _EMBEDS_PER_MESSAGE:
-            size = _embed_size(self._pending[0])
+            size = _embed_size(self._pending[0][0])
             if batch and used + size > _MAX_CHARS_PER_MESSAGE:
                 break
-            batch.append(self._pending.popleft())
+            embed, mention = self._pending.popleft()
+            batch.append(embed)
+            if mention is not None and mention not in mentions:
+                mentions.append(mention)
             used += size
-        return batch
+        return batch, mentions
 
-    async def _post(self, embeds: list[dict[str, Any]]) -> None:
-        payload = {
+    async def _post(self, embeds: list[dict[str, Any]], mentions: list[str]) -> None:
+        payload: dict[str, Any] = {
             "username": self._username,
             "embeds": embeds,
-            "allowed_mentions": {"parse": []},  # a log line must never ping anybody
+            # A log line pings nobody, except the owner when an event asks for it.
+            "allowed_mentions": {"parse": [], "users": mentions} if mentions else {"parse": []},
         }
+        if mentions:
+            payload["content"] = " ".join(f"<@{user}>" for user in mentions)
         for attempt in range(4):
             try:
                 async with self._session.post(

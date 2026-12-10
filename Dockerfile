@@ -13,15 +13,14 @@ COPY voicecord_max ./voicecord_max
 RUN pip install . && cd / && rm -rf /build
 WORKDIR /
 
-# Run as an unprivileged user; /data is the only place the app writes. Mount a volume there to keep
-# the state file when the container is recreated (compose.yaml does).
+# Run as an unprivileged user. The app keeps what the commands changed in data/state.json, which
+# from the working directory / is /data: the only place it writes. Mount a volume there to keep it
+# when the container is recreated (compose.yaml does).
 RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin keeper \
     && mkdir /data \
     && chown keeper:keeper /data
 
 USER keeper
-WORKDIR /data
-ENV STATE_FILE=/data/state.json
 
 # No port is opened: the app only makes outgoing connections to Discord.
 CMD ["python", "-m", "voicecord_max"]

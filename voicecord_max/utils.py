@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import random
 import re
-import string
-from collections.abc import Collection
 
 _SNOWFLAKE = r"\d{15,21}"
 _CHANNEL_PATTERNS = (
@@ -46,18 +44,6 @@ def format_duration(seconds: float) -> str:
         f"{value}{unit}" for value, unit in ((days, "d"), (hours, "h"), (minutes, "m")) if value
     ]
     return " ".join(parts) or f"{secs}s"
-
-
-def validate_template(template: str, allowed: Collection[str], *, label: str) -> None:
-    """Raise ``ValueError`` unless *template* only uses plain ``{name}`` placeholders."""
-    try:
-        parsed = list(string.Formatter().parse(template))
-    except ValueError as exc:
-        raise ValueError(f"{label}: {exc}") from exc
-    for _, field_name, _, _ in parsed:
-        if field_name is not None and field_name not in allowed:
-            choices = ", ".join("{" + name + "}" for name in sorted(allowed))
-            raise ValueError(f"{label}: unknown placeholder {{{field_name}}} (use {choices})")
 
 
 class Backoff:
