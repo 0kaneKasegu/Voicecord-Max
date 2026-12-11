@@ -181,14 +181,6 @@ The profile shows the following while the account is in a call:
    then Webhooks, and create a webhook.
 2. Copy the webhook's URL into `WEBHOOK_URL` (the setup asks for it).
 
-Each event arrives as an embed with a color: green for success, blue for information, orange for
-warnings and red for errors. Every post carries the program's avatar and, above the title, your
-name as "Owner: <name>" (your Discord display name, known from the moment the program has signed
-in). Messages are grouped so a burst of events becomes one post, long text
-is shortened, and if Discord throttles the webhook the sender waits and retries. If the webhook is
-deleted the sender switches itself off and says so on the console. Tokens and the webhook secret
-are masked before anything is sent.
-
 **You are mentioned when something needs you.** These posts start with a ping to your account:
 
 - the account was disconnected from voice (kicked, dropped, the channel closed, or Discord
@@ -284,13 +276,6 @@ To stay there, it:
 4. steps aside while another session of your account is in voice (your phone, for example), then
    returns shortly after that session leaves;
 5. keeps retrying while Discord is unreachable.
-
-Messages that arrive on the same connection are looked at twice: a message of yours that starts
-with `vc!` is a command, and while AFK is on a direct message to you or a mention of you is
-answered once, after a short pause and within the limits above.
-
-A single worker applies presence changes, so the most recent change always wins and the server
-icon lookup can never reorder updates. The icon is fetched once per icon and cached.
 
 `run.py` only prepares the machine and then starts the program: it checks the Python version,
 creates `.venv` if it is missing (or rebuilds it if it was copied from another computer),
