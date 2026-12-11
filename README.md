@@ -359,7 +359,4 @@ check, `2` bad configuration, `3` token rejected.
 
 ## Credits
 
-## Credits
-
-[SealedSaucer](https://github.com/SealedSaucer)
-- **Simple Version:** [Voicecord](https://github.com/SealedSaucer/Voicecord)
+- **Original Version:** [Voicecord](https://github.com/SealedSaucer/Voicecord) by [SealedSaucer](https://github.com/SealedSaucer)
