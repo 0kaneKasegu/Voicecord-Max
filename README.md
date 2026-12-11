@@ -1,6 +1,6 @@
 
 <div align="center">
-  <img src="https://i.imgur.com/AY2iZWr.png" />
+  <img src="https://i.imgur.com/AY2iZWr.png" height="200" />
   <h1>Voicecord Max</h1>
   <p>Make Your Discord Account 24/7 On Voice Channels!</p>
 </div> 
@@ -356,3 +356,10 @@ uv run mypy
 The built-in values (application, timings, AFK limits) are the constants and dataclass defaults
 in `voicecord_max/config.py`. Exit codes: `0` clean stop, `1` unexpected error or a failed
 check, `2` bad configuration, `3` token rejected.
+
+## Credits
+
+## Credits
+
+[SealedSaucer](https://github.com/SealedSaucer)
+- **Simple Version:** [Voicecord](https://github.com/SealedSaucer/Voicecord)
