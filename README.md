@@ -1,10 +1,14 @@
-<p align="center">
-<img src="https://i.imgur.com/AY2iZWr.png" height="100">
-<h1> Voicecord Max </h1>
-</p>
+
+<div align="center">
+  <img src="https://i.imgur.com/AY2iZWr.png" />
+  <h1>Voicecord Max</h1>
+  <p>Make Your Discord Account 24/7 On Voice Channels!</p>
+</div> 
+
+
 Keeps **your own** Discord account online around the clock in a voice or stage channel. While it
 is there, your profile shows the server icon, the channel name, the channel's status text, how
-long the call has been going and a button. While you are away it answers direct messages and
+long the call has been going. While you are away it answers direct messages and
 mentions for you.
 
 ## Disclaimer
