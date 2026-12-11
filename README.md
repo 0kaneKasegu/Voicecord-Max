@@ -25,7 +25,6 @@ Discord's [Terms of Service](https://discord.com/terms) and
 | You asked for | How it is done |
 | --- | --- |
 | 24/7 in a voice channel | Reconnects and resumes the session by itself, then puts the account back in the channel. A watchdog checks every 20 seconds. |
-| Stage channels | Works like a voice channel. The account joins as a listener and never asks to speak. |
 | Keep the call while idle | There is no audio connection to time out. If Discord drops or moves the account, it goes back. |
 | Mute and deafen | `vc!mute`, `vc!deaf` and their opposites. The choice survives a restart. |
 | Change voice channel | `vc!join <channel>` from any chat. The choice survives a restart. |
@@ -94,17 +93,6 @@ Discord phone apps do not have the developer tools used below.
 7. Paste it when the setup asks for the token (what you type is hidden), or put it in the `.env`
    file after `DISCORD_TOKEN=`, without quotes.
 
-Things to know:
-
-- The steps only look at a request your browser made anyway. They run no code. Never paste code
-  into the browser's console because somebody told you to: that is how accounts get stolen.
-- The token is as powerful as your password and skips 2FA. Keep it in `.env` or in your host's
-  variables only. Do not post it, commit it or put it in a screenshot. Voicecord Max never prints
-  it.
-- A token stops working when you change your password or Discord ends that session. The program
-  then stops with `Token rejected` and exit code 3. Get a new token the same way.
-- Use the token of the account that should stay in voice, not a bot token. A bot token will not
-  work here.
 
 ## Settings
 
@@ -121,19 +109,6 @@ copy `.env.example` to `.env` and fill it in. Real environment variables win ove
 host with its own variables screen you can skip the file. `--env-file` picks another file. A wrong
 value stops the program at startup with a message naming the setting (exit code 2).
 
-Everything else is built in, and there is nothing to configure:
-
-- The account always shows as online. There is no Online, Idle or Do Not Disturb choice.
-- Mute and deafen start off. Chat commands are on, start with `vc!`, work in any chat of your
-  account, and the command message is deleted 5 seconds after it was answered.
-- The rich presence and the AFK auto-reply start on. The `vc!toggle` commands switch them.
-- The webhook posts as "Voicecord Max" with a fixed avatar. The pacing of the AFK answers and the
-  2-minute reload of the rich presence details are built in as well.
-- If Discord moves the account to another channel it goes back. It steps aside while another
-  device of yours is in voice and returns when that device leaves.
-- What the commands change (channel, mute, deafen, rich presence, AFK and its auto-reply switch) is
-  saved in `data/state.json` and kept across restarts. If you change `VOICE_CHANNEL_ID` in the
-  settings, the saved choices are discarded at the next start so the new setting wins.
 
 ## Chat commands
 
@@ -184,42 +159,6 @@ a new note restarts the 30 seconds.
 `vc!toggle autoreply off` keeps AFK on but stops all answering, and `vc!toggle autoreply on` starts
 it again. `vc!afk` shows both states. AFK, its note and the switch survive a restart.
 
-The answer is paced like a person's, because Discord flags accounts that answer instantly, in bulk
-or all at once. These safeguards are built in and cannot be loosened:
-
-- **It does not answer at once.** The program waits 8 to 20 seconds, shows "typing..." for 2 to 5
-  seconds more, and only then sends. If you write in that chat yourself in the meantime, the answer
-  is dropped, and for 10 minutes after you wrote there it sends nothing to that chat.
-- **Limits per person and per chat.** Each person gets at most one answer per hour. A server or
-  group chat gets at most one answer every 15 minutes, whoever mentions you. Two answers are never
-  less than 20 seconds apart.
-- **Limits for the whole account.** At most 2 answers a minute, 10 an hour and 40 a day. Beyond
-  that, messages are skipped, and the webhook tells you once in a while that the limit was reached.
-- **Never a pile-up.** Only one answer per chat waits for its turn, and at most 5 chats at once. An
-  answer that would go out more than 3 minutes after the message is dropped instead of sent late.
-- **It backs off when Discord says no.** A rate limit, or an error that says the account may not
-  send right now (not verified, direct messages opened too fast, sending disabled), pauses every
-  automatic answer for 15 minutes and pings you in the webhook. The pause doubles each time it
-  happens again without a good answer in between, up to 6 hours, and then ends by itself. A chat
-  that refuses the answer (no permission, you were blocked) is left alone for an hour.
-- **It goes to people only.** Never to bots, webhooks, system messages, message requests (the
-  "message from a stranger" inbox) or other automatic replies. Every answer ends with "This is an
-  automatic reply.", which is how two copies of this program recognise each other and never start a
-  conversation.
-- **A mention only counts when it names you.** `@everyone`, `@here` and role mentions do not, and
-  neither does a message that pings everybody and happens to name you too. The answer never pings
-  anybody.
-- Your own messages never trigger it. While AFK is on, you can still use every command.
-
-The text is the same for everybody on purpose: the limits above keep the volume down, and
-rewording an automatic message to get past Discord's checks would be evasion. A new `vc!afk set`
-starts afresh for everybody (each person may be answered again), but the limits for the whole
-account and a pause that is running stay as they are. They also survive `vc!restart` and start from
-zero only when the program itself is started again. `vc!afk` and `vc!info` show whether the
-answers are paused.
-
-Each answer is logged to the webhook ("AFK auto-reply sent") with a link to the message it
-answered.
 
 ## Rich presence
 
@@ -235,26 +174,6 @@ The profile shows the following while the account is in a call:
 - **Button**: "Voicecord Max GitHub", which opens the project page,
   `https://github.com/0kaneKasegu/Voicecord-Max`.
 
-**The details reload by themselves.** While the account is in the call, the program looks up the
-channel name, the status text, the server name and the icon again every 2 minutes and sends them
-to your profile, so nobody has to type `vc!refresh`. A rename of the channel or the server, a new
-channel status or a new stage topic that Discord announces is applied at once. `vc!refresh` still
-does the same whenever you want it.
-
-`vc!toggle rpc off` removes all of this from the profile and `vc!toggle rpc on` brings it back.
-The account stays in the call either way, and the choice survives a restart.
-
-Discord only lets an activity show a picture and a button that belong to an application, so the
-program carries one of its own. You do not have to create anything or enter an ID.
-
-The button is fixed. Its label and its link are not settings: no variable, `.env` line, command or
-saved file can change them. If they are edited in the source code, the program notices, logs a
-warning and shows the activity without a button; it never shows a different one in its place. The
-application ID and the button never appear in the webhook logs. `--check` tells you whether
-Discord accepted the server icon.
-
-Discord does not show you your own buttons, so look at your profile from another account to see
-it. Some clients may not show buttons at all.
 
 ## Webhook logs
 
@@ -278,21 +197,6 @@ are masked before anything is sent.
 - automatic rejoining was paused after repeated forced disconnects;
 - the program crashed, or Discord rejected the token, while the account was meant to be in voice.
 
-Routine events (joins, commands, AFK replies, moves, a hand-over to another device of yours) never
-ping. The ping can only reach you: `@everyone` and roles are never allowed. To get the
-notification, create the webhook in a channel you can see and keep its notifications on for
-mentions.
-
-**Disconnects are counted.** The posts about the voice connection (disconnected, rejoining, joined
-again, rejoining paused) carry the counters since the program started: "Voice disconnects", how
-often the account was removed from the call, and "Reconnect attempts", how often the program tried
-to get back in. When the connection to Discord itself is lost and opened again, that post carries
-"Discord reconnects". The counters keep counting through `vc!restart` and start from 0 when the
-program is started again. `vc!info` shows them too.
-
-**`vc!help` answers in the webhook too.** The commands are posted there as feedback in five blocks,
-one under the other (Voice, AFK, Switches, Status and Control), with every command on its own
-line and a short description.
 
 ## Running it 24/7
 
@@ -349,18 +253,13 @@ from Docker Compose:
   argument, so it stays out of process lists and shell history. The setup hides what you type.
 - The token is only ever sent to Discord's own addresses (`discord.com` and
   `gateway.discord.gg`). No setting points the program anywhere else.
-- Inside the program it is wrapped so it prints as `**********`. Every log line, on the console
-  and in the webhook, also passes through a filter that masks the token, the webhook secret and
-  anything shaped like a Discord token.
 - The setup saves `.env` readable by your user only, and the program warns at startup if `.env`
   can be read by other users on macOS or Linux. Run `chmod 600 .env`.
 - Commands are obeyed only for messages written by your own account, checked twice. Other people
   cannot steer the account, whatever prefix they guess. Commands run one at a time and a flood of
   them is dropped.
-- Command answers, AFK replies and webhook alerts never ping anybody but you.
 - The state file holds only the channel ID, the mute and deafen flags, the rich presence and
   auto-reply switches and the AFK note. It is created with owner-only permissions.
-- The webhook URL is a secret too: anyone who has it can post in that channel.
 - `.env`, `.venv` and `data/` are in `.gitignore` and in `.dockerignore`.
 - If you think the token leaked, change your Discord password. That invalidates every token of the
   account. Then put the new token in `DISCORD_TOKEN` (`--setup` does that).
@@ -415,22 +314,6 @@ installs the dependencies listed in `pyproject.toml` when they changed, and repl
   the volume low, but Discord does not publish what it counts as spam, and answering automatically
   is against its rules in the first place (see the [disclaimer](#disclaimer)). If Discord pushes
   back, the program pauses the answers by itself and pings you.
-- **Windows and macOS.** The launcher and the code avoid anything specific to Linux, and the
-  Windows-only parts have unit tests, but `start.bat` and `run.py` were not run on a real Windows
-  or macOS computer.
-- **Commands and AFK replies in servers.** A user session may not receive every message of a
-  large server (not checked against the real service). A direct message or a private channel is
-  the safe choice for commands, and direct messages are the most dependable way to be answered
-  while AFK.
-- **AFK channels.** If the server has an AFK voice channel and timeout, Discord may move an
-  inactive session there. The program brings it back.
-- **Permissions.** The account needs permission to connect to the channel, and the channel must
-  not be full. If Discord does not confirm a join, the log and the webhook say so and the
-  program retries with a growing delay.
-- **Stage channels.** The account joins as a listener. It never asks to speak.
-- **The button.** It is sent the way user-account libraries send rich presence buttons. Discord
-  does not document that, and how it looks on a profile has not been checked. If it does not
-  appear, look from another account.
 - **One account.** This is built for a single account and a single channel at a time.
 
 ## Troubleshooting
@@ -453,25 +336,6 @@ installs the dependencies listed in `pyproject.toml` when they changed, and repl
 | No ping in the webhook channel | You cannot see that channel, or it is muted for mentions. The embed is posted either way. |
 | Account ends up in the server's AFK channel | Discord moved an inactive session. It goes back by itself. |
 | `Auto-rejoin paused` | Five forced disconnects within ten minutes. Fix the cause, or use `vc!join`. |
-
-## Upgrading from 1.x
-
-Version 2 has three settings. Everything else became a built-in value, so an old `.env` or host
-configuration keeps working, but most of it is now ignored without an error:
-
-- Ignored: `STATUS`, `SELF_MUTE`, `SELF_DEAF`, `PRESENCE_AFK`, `ON_MOVED`,
-  `YIELD_TO_OTHER_SESSIONS`, `RPC_ENABLED`, `RPC_APPLICATION_ID`, `RPC_BUTTON_LABEL`,
-  `RPC_BUTTON_URL`, `RPC_ACTIVITY_TYPE`, `RPC_NAME`, `RPC_DETAILS`, `RPC_STATE`,
-  `COMMANDS_ENABLED`, `COMMAND_PREFIX`, `COMMAND_CHANNEL_IDS`, `COMMAND_DELETE_AFTER`,
-  `WEBHOOK_LEVEL`, `WEBHOOK_USERNAME`, `LOG_LEVEL` and `STATE_FILE`. You can delete them.
-- `python run.py --setup` rewrites `.env` with only the three settings that are left. Other lines
-  in that file are dropped.
-- `vc!status` and the Online, Idle and Do Not Disturb choice are gone: the account always shows as
-  online. A status saved in `data/state.json` is ignored.
-- Start muted or deafened with `vc!mute` and `vc!deaf` instead of `SELF_MUTE` and `SELF_DEAF`; the
-  choice is remembered. The same goes for `vc!toggle rpc` instead of `RPC_ENABLED`.
-- You no longer create a Discord application or enter an application ID.
-- Your saved `data/state.json` keeps working.
 
 ## Development
 
