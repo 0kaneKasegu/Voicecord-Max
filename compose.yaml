@@ -4,7 +4,9 @@ services:
     image: voicecord-max:latest
     container_name: voicecord-max
     # Keep it running 24/7, including after a reboot of the host. A rejected token (exit code 3)
-    # makes it restart about once a minute until DISCORD_TOKEN is fixed.
+    # makes it restart about once a minute until DISCORD_TOKEN is fixed. The chat command vc!stop
+    # ends the program with exit code 0, which this policy restarts as well; to make a stop final
+    # use "restart: on-failure" instead (or stop the container with "docker compose stop").
     restart: unless-stopped
     env_file: .env
     volumes:

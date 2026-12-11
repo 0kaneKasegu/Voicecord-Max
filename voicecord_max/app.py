@@ -19,10 +19,12 @@ from .commands import CommandRouter
 from .config import Settings
 from .gateway import AuthenticationError, GatewayClient
 from .logging_setup import WebhookHandler, attach_webhook, detach_webhook, event
+from .models import ConnectionStats
 from .presence import PresenceManager
 from .redact import Redactor
 from .rest import REST_ERRORS, DiscordREST, Forbidden, Unauthorized
 from .store import AfkRecord, PersistedState, StateStore
+from .throttle import ReplyThrottle
 from .utils import Backoff, format_duration
 from .voice import VoiceError, VoiceKeeper, lookup_channel
 from .webhook import WebhookSink
@@ -41,6 +43,7 @@ _STAGE_EVENTS = frozenset(
 _STRUCTURE_EVENTS = frozenset({"CHANNEL_UPDATE", "CHANNEL_DELETE", "GUILD_UPDATE", "GUILD_DELETE"})
 _GATEWAY_STOP_TIMEOUT = 5.0
 _ICON_STOP = "\U0001f6d1"
+_ICON_RESTART = "\U0001f504"
 _ICON_START = "\U0001f7e2"
 _ICON_LOCK = "\U0001f512"
 
@@ -60,13 +63,53 @@ class Application:
     def __init__(self, settings: Settings, redactor: Redactor) -> None:
         self._settings = settings
         self._redactor = redactor
-        self._stop = asyncio.Event()
+        self._stop = asyncio.Event()  # ends the current run: a stop, or a restart
+        self._quit = asyncio.Event()  # the program ends for good; never cleared
+        self._restart = False
+        self._stop_reason: str | None = None
+        #: Counted since the program started, so a restart does not reset them.
+        self._stats = ConnectionStats()
+        #: The AFK reply caps and pauses, kept across a restart so that it is no way around them.
+        self._throttle = ReplyThrottle(settings.afk)
+        self._sink: WebhookSink | None = None
 
     # -- control -------------------------------------------------------------------------------
 
-    def request_stop(self) -> None:
-        """Ask ``run()`` to shut down cleanly (safe to call more than once)."""
+    def request_stop(self, reason: str | None = None) -> None:
+        """Ask ``run()`` to shut down cleanly and the program to end (safe to call twice)."""
+        self._restart = False  # a stop always wins over a restart
+        if reason and self._stop_reason is None:
+            self._stop_reason = reason
+        self._quit.set()
         self._stop.set()
+
+    def request_restart(self) -> None:
+        """Ask ``run()`` to shut down cleanly and to be started again (see ``wait_for_restart``)."""
+        if self._quit.is_set():
+            return  # already stopping for good
+        self._restart = True
+        self._stop.set()
+
+    @property
+    def restarting(self) -> bool:
+        """``True`` while a restart is pending and nothing has asked the program to end."""
+        return self._restart and not self._quit.is_set()
+
+    async def wait_for_restart(self) -> bool:
+        """After ``run()`` returned: ``True`` if it must be run again, once the pause is over.
+
+        The pause gives Discord time to drop the old session. A stop request, a Ctrl+C for
+        example, ends the wait and wins over the restart.
+        """
+        if not self.restarting:
+            return False
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._quit.wait(), self._settings.tuning.restart_delay)
+        if self._quit.is_set():
+            return False
+        self._restart = False
+        self._stop.clear()
+        return True
 
     def install_signal_handlers(self) -> None:
         """Stop cleanly on Ctrl+C and on ``SIGTERM`` (``docker stop``), on every platform."""
@@ -91,9 +134,11 @@ class Application:
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=15)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             webhook = self._start_webhook(session)
+            self._sink = webhook[0] if webhook is not None else None
             try:
                 return await self._serve(session)
             finally:
+                self._sink = None
                 if webhook is not None:
                     sink, handler = webhook
                     await sink.stop()  # flush the last events (best effort)
@@ -109,6 +154,7 @@ class Application:
             session,
             config.url,
             username=config.username,
+            avatar_url=config.avatar_url,
             redactor=self._redactor,
             batch_window=self._settings.tuning.webhook_batch_window,
         )
@@ -126,6 +172,8 @@ class Application:
             return EXIT_OK
         user_id = str(user["id"])
         account = str(user.get("global_name") or user.get("username") or user_id)
+        if self._sink is not None:
+            self._sink.set_owner(account)  # every webhook message from now on names the owner
 
         runtime = self._build(session, rest, user_id)
         runtime.presence.start()
@@ -147,7 +195,18 @@ class Application:
             mention = user_id if runtime.voice.desired_channel_id is not None else None
             return self._exit_code(tasks["gateway"], tasks["voice"], mention)
         finally:
-            log.info("Stopping", extra=event(f"{_ICON_STOP} Voicecord Max stopping", "info"))
+            if self.restarting:
+                log.info(
+                    "Restarting with a fresh connection to Discord",
+                    extra=event(f"{_ICON_RESTART} Voicecord Max restarting", "info"),
+                )
+            else:
+                reason = f" ({self._stop_reason})" if self._stop_reason else ""
+                log.info(
+                    "Stopping%s",
+                    reason,
+                    extra=event(f"{_ICON_STOP} Voicecord Max stopping", "info"),
+                )
             await self._shutdown(runtime, tasks)
 
     def _build(self, session: aiohttp.ClientSession, rest: DiscordREST, user_id: str) -> _Runtime:
@@ -229,6 +288,7 @@ class Application:
             dispatch=dispatch,
             accept=accept,
             tuning=settings.tuning,
+            stats=self._stats,
         )
         presence.bind(gateway)
 
@@ -255,6 +315,7 @@ class Application:
             deafened=deafened,
             on_call_change=presence.set_call,
             on_state_change=persist,
+            stats=self._stats,
         )
 
         afk = AfkManager(
@@ -264,6 +325,7 @@ class Application:
             auto_reply=auto_reply,
             afk=afk_note,
             on_state_change=persist,
+            throttle=self._throttle,
         )
 
         started = time.monotonic()
@@ -274,6 +336,7 @@ class Application:
                 f"{voice.describe()}\n"
                 f"rich presence: {'on' if presence.rpc_enabled else 'off'}\n"
                 f"{afk.describe()}\n"
+                f"since the program started: {self._stats.describe()}\n"
                 f"gateway ping: {ping}, running for {format_duration(time.monotonic() - started)}"
             )
 
@@ -286,6 +349,8 @@ class Application:
             afk=afk,
             describe=describe,
             on_state_change=persist,
+            on_stop=lambda: self.request_stop("the stop command"),
+            on_restart=self.request_restart,
         )
         return _Runtime(gateway, voice, presence, afk, commands)
 

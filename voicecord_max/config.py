@@ -32,6 +32,8 @@ _WEBHOOK_URL = re.compile(
 RPC_APPLICATION_ID = "1520269107193319505"
 #: Remembers what the commands changed (channel, mute, deafen, rich presence, AFK) across restarts.
 STATE_FILE = Path("data") / "state.json"
+#: The picture the webhook messages are posted with. Built in, like the name next to it.
+WEBHOOK_AVATAR_URL = "https://i.imgur.com/AY2iZWr.png"
 
 # The button under the rich presence is fixed; it is not a setting. No environment variable,
 # ``.env`` entry, command or saved state reaches it, and ``RpcSettings`` has no field for it.
@@ -119,17 +121,41 @@ class RpcSettings:
 
 @dataclass(frozen=True, slots=True)
 class AfkSettings:
-    """The AFK auto-reply. ``auto_reply`` is only the starting point; ``vc!toggle autoreply``."""
+    """The AFK auto-reply. ``auto_reply`` is only the starting point; ``vc!toggle autoreply``.
+
+    Everything below ``max_message_length`` is a safeguard that keeps the replies from looking like
+    spam to Discord. They are built in on purpose: loosening them is how an account gets flagged.
+    """
 
     auto_reply: bool = True
     #: Seconds after ``afk set`` during which ``afk clear`` is refused.
     clear_grace: float = 30.0
-    #: One automatic reply per person per chat within this many seconds.
-    reply_cooldown: float = 300.0
-    #: Never send more than this many automatic replies in any minute, in total.
-    max_replies_per_minute: int = 5
     #: Longest AFK text, in characters.
     max_message_length: int = 200
+    #: A reply goes out this many seconds (random, between the two) after the message arrived ...
+    reply_delay: tuple[float, float] = (8.0, 20.0)
+    #: ... and "is typing" is shown for this many seconds (random, between the two) before it.
+    typing_time: tuple[float, float] = (2.0, 5.0)
+    #: One reply per person per chat within this many seconds.
+    reply_cooldown: float = 3600.0
+    #: In a server or group chat: one reply per chat within this many seconds, whoever asks.
+    channel_cooldown: float = 900.0
+    #: At least this many seconds between any two replies.
+    min_gap: float = 20.0
+    #: Never more than this many automatic replies in a minute, an hour and a day, in total.
+    max_replies_per_minute: int = 2
+    max_replies_per_hour: int = 10
+    max_replies_per_day: int = 40
+    #: No reply in a chat where the owner wrote within this many seconds: they are there.
+    owner_active_window: float = 600.0
+    #: A reply that has waited longer than this (queued behind others) is dropped.
+    max_wait: float = 180.0
+    #: Replies waiting for their turn at most; more than that is a flood.
+    max_pending: int = 5
+    #: When Discord pushes back (rate limit, "too fast", verification), every automatic reply
+    #: pauses for this long, doubling each time it happens again, up to the maximum.
+    pause_base: float = 900.0
+    pause_max: float = 21600.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +171,7 @@ class WebhookSettings:
     url: Secret | None = None
     level: int = logging.INFO
     username: str = "Voicecord Max"
+    avatar_url: str = WEBHOOK_AVATAR_URL
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,7 +187,8 @@ class Tuning:
     flap_window: float = 600.0  # ... within this many seconds ...
     flap_cooldown: float = 900.0  # ... pause auto-rejoin for this long
     call_timer_grace: float = 120.0  # a short gap does not reset the call timer
-    metadata_refresh_interval: float = 300.0
+    metadata_refresh_interval: float = 120.0  # the rich presence details reload this often
+    restart_delay: float = 5.0  # pause between shutting down and starting again for a restart
     reconnect_backoff_base: float = 1.0
     reconnect_backoff_max: float = 60.0
     identify_min_interval: float = 5.0

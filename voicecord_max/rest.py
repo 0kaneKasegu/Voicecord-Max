@@ -62,8 +62,14 @@ class DiscordREST:
         self._timeout = aiohttp.ClientTimeout(total=timeout)
         self._headers = {"Authorization": token.reveal(), "User-Agent": identity.USER_AGENT}
 
-    async def request(self, method: str, path: str, *, json: Any = None) -> Any:
-        """Call the API; retries rate limits (429), server errors and network hiccups."""
+    async def request(
+        self, method: str, path: str, *, json: Any = None, wait_on_rate_limit: bool = True
+    ) -> Any:
+        """Call the API; retries rate limits (429), server errors and network hiccups.
+
+        With ``wait_on_rate_limit=False`` a 429 is raised at once instead of being waited out, for
+        callers that would rather give up than make Discord ask twice.
+        """
         url = f"{self._base}{path}"
         for attempt in range(self._retries + 1):
             last_attempt = attempt == self._retries
@@ -74,7 +80,7 @@ class DiscordREST:
                     status = response.status
                     if status == 429:
                         wait = await _retry_after(response)
-                        if last_attempt or wait > _MAX_RATE_LIMIT_WAIT:
+                        if not wait_on_rate_limit or last_attempt or wait > _MAX_RATE_LIMIT_WAIT:
                             raise DiscordHTTPError(429, f"rate limited for {wait:.0f}s")
                         log.warning(
                             "Rate limited on %s %s; waiting %.1fs",
@@ -131,9 +137,18 @@ class DiscordREST:
         return None
 
     async def send_message(
-        self, channel_id: str, content: str, *, reply_to: str | None = None
+        self,
+        channel_id: str,
+        content: str,
+        *,
+        reply_to: str | None = None,
+        patient: bool = True,
     ) -> None:
-        """Post a message that cannot ping anybody, optionally as a reply to *reply_to*."""
+        """Post a message that cannot ping anybody, optionally as a reply to *reply_to*.
+
+        A message nobody is waiting for should not be sent again after a rate limit: with
+        ``patient=False`` a 429 raises ``DiscordHTTPError`` at once.
+        """
         body: dict[str, Any] = {
             "content": content,
             "allowed_mentions": {"parse": [], "replied_user": False},
@@ -142,7 +157,13 @@ class DiscordREST:
         }
         if reply_to is not None:
             body["message_reference"] = {"message_id": reply_to, "fail_if_not_exists": False}
-        await self.request("POST", f"/channels/{channel_id}/messages", json=body)
+        await self.request(
+            "POST", f"/channels/{channel_id}/messages", json=body, wait_on_rate_limit=patient
+        )
+
+    async def trigger_typing(self, channel_id: str) -> None:
+        """Show "typing..." in a chat for a few seconds, the way the Discord apps do."""
+        await self.request("POST", f"/channels/{channel_id}/typing", wait_on_rate_limit=False)
 
     async def delete_message(self, channel_id: str, message_id: str) -> None:
         await self.request("DELETE", f"/channels/{channel_id}/messages/{message_id}")

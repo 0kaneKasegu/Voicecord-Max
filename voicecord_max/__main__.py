@@ -84,7 +84,11 @@ def _load_settings(env_file: Path) -> tuple[Settings, list[str]] | None:
 
 async def _serve(app: Application) -> int:
     app.install_signal_handlers()
-    return await app.run()
+    while True:
+        code = await app.run()
+        # ``vc!restart`` ends the run cleanly; the same settings are used for the next one.
+        if not await app.wait_for_restart():
+            return code
 
 
 def main(argv: Sequence[str] | None = None) -> int:

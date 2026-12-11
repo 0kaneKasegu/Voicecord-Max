@@ -70,3 +70,31 @@ class CallInfo:
     @property
     def started_at_ms(self) -> int:
         return int(self.started_at * 1000)
+
+
+@dataclass(slots=True)
+class ConnectionStats:
+    """How often the connection dropped and was re-established since the program started."""
+
+    #: Times the account was removed from the voice call it was meant to be in.
+    voice_disconnects: int = 0
+    #: Times the program tried to get back into the call after such a drop.
+    voice_reconnect_attempts: int = 0
+    #: Times the connection to Discord itself was lost and opened again.
+    gateway_reconnects: int = 0
+
+    def voice_fields(self) -> tuple[tuple[str, str], ...]:
+        return (
+            ("Voice disconnects", str(self.voice_disconnects)),
+            ("Reconnect attempts", str(self.voice_reconnect_attempts)),
+        )
+
+    def gateway_fields(self) -> tuple[tuple[str, str], ...]:
+        return (("Discord reconnects", str(self.gateway_reconnects)),)
+
+    def describe(self) -> str:
+        return (
+            f"voice disconnects: {self.voice_disconnects}, "
+            f"reconnect attempts: {self.voice_reconnect_attempts}, "
+            f"Discord reconnects: {self.gateway_reconnects}"
+        )

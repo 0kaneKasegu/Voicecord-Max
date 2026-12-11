@@ -1,5 +1,4 @@
 # Voicecord Max
-<a href="https://emoji.gg/emoji/4767-voice-event"><img src="https://cdn3.emoji.gg/emojis/4767-voice-event.png" width="64" height="64" alt="Voice_Event"></a> 
 
 Keeps **your own** Discord account online around the clock in a voice or stage channel. While it
 is there, your profile shows the server icon, the channel name, the channel's status text, how
@@ -30,9 +29,10 @@ Discord's [Terms of Service](https://discord.com/terms) and
 | Keep the call while idle | There is no audio connection to time out. If Discord drops or moves the account, it goes back. |
 | Mute and deafen | `vc!mute`, `vc!deaf` and their opposites. The choice survives a restart. |
 | Change voice channel | `vc!join <channel>` from any chat. The choice survives a restart. |
-| Rich presence | The title is the channel name, the first line is the channel status (the topic on a stage), the second line is the server, and the timer counts the call time. The large image is the server icon. A button sits under it. `vc!toggle rpc` switches it on and off. |
-| AFK auto-reply | `vc!afk set status: gone for a day` makes direct messages and mentions get an automatic answer until you `vc!afk clear`. `vc!toggle autoreply` switches the answering on and off. See [AFK auto-reply](#afk-auto-reply). |
-| Webhook logs | Joins, leaves, rejoins, commands, AFK replies, warnings and crashes go to a Discord webhook as embeds. It pings you when the account is disconnected from voice. |
+| Rich presence | The title is the channel name, the first line is the channel status (the topic on a stage), the second line is the server, and the timer counts the call time. The large image is the server icon. A button sits under it. `vc!toggle rpc` switches it on and off, and the details reload by themselves every 2 minutes. |
+| AFK auto-reply | `vc!afk set status: gone for a day` makes direct messages and mentions get an automatic answer until you `vc!afk clear`. `vc!toggle autoreply` switches the answering on and off. The answer is paced (a delay, a typing indicator, limits) so that Discord does not take it for spam. See [AFK auto-reply](#afk-auto-reply). |
+| Webhook logs | Joins, leaves, rejoins, commands, AFK replies, warnings and crashes go to a Discord webhook as embeds, with an avatar and your name on every message. Voice disconnects and reconnect attempts are counted. It pings you when the account is disconnected from voice. |
+| Stop and restart | `vc!stop` shuts the program down and `vc!restart` starts it again with a fresh connection to Discord, both from any chat. |
 | Easy install | One command on Windows, macOS and Linux. It sets itself up and asks three questions. |
 | Secure | The token comes from the environment only and is masked in every log line. Only your own messages can issue commands. See [Security](#security). |
 
@@ -127,6 +127,8 @@ Everything else is built in, and there is nothing to configure:
 - Mute and deafen start off. Chat commands are on, start with `vc!`, work in any chat of your
   account, and the command message is deleted 5 seconds after it was answered.
 - The rich presence and the AFK auto-reply start on. The `vc!toggle` commands switch them.
+- The webhook posts as "Voicecord Max" with a fixed avatar. The pacing of the AFK answers and the
+  2-minute reload of the rich presence details are built in as well.
 - If Discord moves the account to another channel it goes back. It steps aside while another
   device of yours is in voice and returns when that device leaves.
 - What the commands change (channel, mute, deafen, rich presence, AFK and its auto-reply switch) is
@@ -141,8 +143,8 @@ deleted a few seconds later.
 
 | Command | Does |
 | --- | --- |
-| `vc!help` | Lists the commands. The list is also sent to the webhook. |
-| `vc!info` | Where the account is and since when, mute and deafen, rich presence, AFK, gateway ping and uptime. |
+| `vc!help` | Lists the commands in groups: Voice, AFK, Switches, Status and Control. The list is also sent to the webhook, laid out the same way. |
+| `vc!info` | Where the account is and since when, mute and deafen, rich presence, AFK, the disconnect counters, gateway ping and uptime. |
 | `vc!mute [on\|off\|toggle]`, `vc!unmute` | Self-mute. |
 | `vc!deaf [on\|off\|toggle]`, `vc!undeaf` | Self-deafen. Deafening also mutes, like the Discord app. |
 | `vc!join [channel]` | Move to a voice or stage channel. The argument is an ID, a `#mention`, a channel link or, inside a server, part of a channel name. Without an argument it rejoins the current one. `move` and `switch` do the same. |
@@ -152,7 +154,17 @@ deleted a few seconds later.
 | `vc!afk` | Show whether AFK is on, and the note. |
 | `vc!toggle rpc [on\|off]` | Switch the rich presence on or off. Without `on` or `off` it flips. `vc!rpc` does the same. |
 | `vc!toggle autoreply [on\|off]` | Switch the AFK auto-reply on or off. Without `on` or `off` it flips. `vc!autoreply` does the same. |
-| `vc!refresh` | Reload the channel and server details used by the rich presence. |
+| `vc!refresh` | Reload the channel and server details used by the rich presence right now. They also reload by themselves, see [Rich presence](#rich-presence). |
+| `vc!restart` | Start again with a fresh connection to Discord. `vc!reboot` does the same. |
+| `vc!stop` | Shut the program down: the account leaves voice and goes offline, and the program exits with code 0. `vc!shutdown` does the same. |
+
+`vc!stop` and `vc!restart` answer first, then act. The answer replaces your command message, and
+the webhook gets "Voicecord Max stopping" or "Voicecord Max restarting". A restart waits about 5
+seconds and signs in again with the **same settings**: the voice channel, mute, deafen, rich
+presence, AFK and the switches come back as they were, and the counters in the webhook keep
+counting. A change in `.env` is only read when the program is started, so to apply one, use
+`vc!stop` and start the program again (what that takes on Docker and Railway is in
+[Running it 24/7](#running-it-247)).
 
 ## AFK auto-reply
 
@@ -172,16 +184,39 @@ a new note restarts the 30 seconds.
 `vc!toggle autoreply off` keeps AFK on but stops all answering, and `vc!toggle autoreply on` starts
 it again. `vc!afk` shows both states. AFK, its note and the switch survive a restart.
 
-The answer is deliberately polite to everybody else and to Discord:
+The answer is paced like a person's, because Discord flags accounts that answer instantly, in bulk
+or all at once. These safeguards are built in and cannot be loosened:
 
-- It goes to people only: never to bots, webhooks, system messages, message requests (the
+- **It does not answer at once.** The program waits 8 to 20 seconds, shows "typing..." for 2 to 5
+  seconds more, and only then sends. If you write in that chat yourself in the meantime, the answer
+  is dropped, and for 10 minutes after you wrote there it sends nothing to that chat.
+- **Limits per person and per chat.** Each person gets at most one answer per hour. A server or
+  group chat gets at most one answer every 15 minutes, whoever mentions you. Two answers are never
+  less than 20 seconds apart.
+- **Limits for the whole account.** At most 2 answers a minute, 10 an hour and 40 a day. Beyond
+  that, messages are skipped, and the webhook tells you once in a while that the limit was reached.
+- **Never a pile-up.** Only one answer per chat waits for its turn, and at most 5 chats at once. An
+  answer that would go out more than 3 minutes after the message is dropped instead of sent late.
+- **It backs off when Discord says no.** A rate limit, or an error that says the account may not
+  send right now (not verified, direct messages opened too fast, sending disabled), pauses every
+  automatic answer for 15 minutes and pings you in the webhook. The pause doubles each time it
+  happens again without a good answer in between, up to 6 hours, and then ends by itself. A chat
+  that refuses the answer (no permission, you were blocked) is left alone for an hour.
+- **It goes to people only.** Never to bots, webhooks, system messages, message requests (the
   "message from a stranger" inbox) or other automatic replies. Every answer ends with "This is an
   automatic reply.", which is how two copies of this program recognise each other and never start a
   conversation.
-- A mention only counts when it names you. `@everyone`, `@here` and role mentions do not.
-- Each person gets at most one answer per chat every 5 minutes, and the whole account sends at
-  most 5 a minute. The answer never pings anybody.
+- **A mention only counts when it names you.** `@everyone`, `@here` and role mentions do not, and
+  neither does a message that pings everybody and happens to name you too. The answer never pings
+  anybody.
 - Your own messages never trigger it. While AFK is on, you can still use every command.
+
+The text is the same for everybody on purpose: the limits above keep the volume down, and
+rewording an automatic message to get past Discord's checks would be evasion. A new `vc!afk set`
+starts afresh for everybody (each person may be answered again), but the limits for the whole
+account and a pause that is running stay as they are. They also survive `vc!restart` and start from
+zero only when the program itself is started again. `vc!afk` and `vc!info` show whether the
+answers are paused.
 
 Each answer is logged to the webhook ("AFK auto-reply sent") with a link to the message it
 answered.
@@ -199,6 +234,12 @@ The profile shows the following while the account is in a call:
 - **Large image**: the server icon.
 - **Button**: "Voicecord Max GitHub", which opens the project page,
   `https://github.com/0kaneKasegu/Voicecord-Max`.
+
+**The details reload by themselves.** While the account is in the call, the program looks up the
+channel name, the status text, the server name and the icon again every 2 minutes and sends them
+to your profile, so nobody has to type `vc!refresh`. A rename of the channel or the server, a new
+channel status or a new stage topic that Discord announces is applied at once. `vc!refresh` still
+does the same whenever you want it.
 
 `vc!toggle rpc off` removes all of this from the profile and `vc!toggle rpc on` brings it back.
 The account stays in the call either way, and the choice survives a restart.
@@ -222,7 +263,9 @@ it. Some clients may not show buttons at all.
 2. Copy the webhook's URL into `WEBHOOK_URL` (the setup asks for it).
 
 Each event arrives as an embed with a color: green for success, blue for information, orange for
-warnings and red for errors. Messages are grouped so a burst of events becomes one post, long text
+warnings and red for errors. Every post carries the program's avatar and, above the title, your
+name as "Owner: <name>" (your Discord display name, known from the moment the program has signed
+in). Messages are grouped so a burst of events becomes one post, long text
 is shortened, and if Discord throttles the webhook the sender waits and retries. If the webhook is
 deleted the sender switches itself off and says so on the console. Tokens and the webhook secret
 are masked before anything is sent.
@@ -240,8 +283,16 @@ ping. The ping can only reach you: `@everyone` and roles are never allowed. To g
 notification, create the webhook in a channel you can see and keep its notifications on for
 mentions.
 
-**`vc!help` answers in the webhook too.** The list of commands is posted there as feedback, next to
-the other logs.
+**Disconnects are counted.** The posts about the voice connection (disconnected, rejoining, joined
+again, rejoining paused) carry the counters since the program started: "Voice disconnects", how
+often the account was removed from the call, and "Reconnect attempts", how often the program tried
+to get back in. When the connection to Discord itself is lost and opened again, that post carries
+"Discord reconnects". The counters keep counting through `vc!restart` and start from 0 when the
+program is started again. `vc!info` shows them too.
+
+**`vc!help` answers in the webhook too.** The commands are posted there as feedback in five blocks,
+one under the other (Voice, AFK, Switches, Status and Control), with every command on its own
+line and a short description.
 
 ## Running it 24/7
 
@@ -263,6 +314,12 @@ Docker retries about once a minute until you fix `DISCORD_TOKEN` and run
 `python -m voicecord_max`, and let the host restart the process when it exits. Nothing listens on a
 port.
 
+`vc!stop` ends the program with exit code 0, and with the supplied compose file Docker then starts
+it again at once (the policy is `unless-stopped`), so there `vc!stop` acts like a restart of the
+container. To make it final, change `restart: unless-stopped` to `restart: on-failure` in
+`compose.yaml`: a clean stop then stays stopped, and a crash or a rejected token is still retried.
+`docker compose stop` also stops it for good.
+
 Logging in from a hosting provider's address looks unusual to Discord and can trigger its
 suspicious-login checks (a verification email, a captcha or a forced password reset). Run
 `--check` on the host once, and watch your email and your Discord account before you leave it
@@ -281,6 +338,9 @@ from Docker Compose:
   service: the image runs as an unprivileged user and Railway mounts volumes as root.
 - Railway restarts a service that exits with an error up to ten times. A rejected token (exit
   code 3) therefore ends in a stopped service; fix `DISCORD_TOKEN` and deploy again.
+- `vc!stop` exits cleanly with code 0, which Railway does not restart, so the service stays
+  stopped until you restart or redeploy it in the dashboard. `vc!restart` needs nothing from
+  Railway: the program starts itself again.
 
 ## Security
 
@@ -328,7 +388,7 @@ To stay there, it:
 
 Messages that arrive on the same connection are looked at twice: a message of yours that starts
 with `vc!` is a command, and while AFK is on a direct message to you or a mention of you is
-answered once, within the limits above.
+answered once, after a short pause and within the limits above.
 
 A single worker applies presence changes, so the most recent change always wins and the server
 icon lookup can never reorder updates. The icon is fetched once per icon and cached.
@@ -345,9 +405,16 @@ installs the dependencies listed in `pyproject.toml` when they changed, and repl
   browser tab, no audio connection, polite reconnects), which lowers the risk but does not remove
   it. Read the [disclaimer](#disclaimer).
 - **Discord does not document user-account behavior.** The program connects the way Discord's
-  web client does, so details can differ or change without notice. Signing in and joining a voice
-  channel have been seen working on a real account. AFK replies, commands in large servers and the
-  button have not been checked as thoroughly. `--check` and the logs are the first places to look.
+  web client does, so details can differ or change without notice. Signing in, joining a voice
+  channel, `vc!help`, `vc!afk set` and an AFK answer to a direct message have been seen working
+  on a real account. The pacing of the AFK answer (delay, typing indicator, limits, pauses), the
+  counters, the automatic reload, `vc!stop` and `vc!restart` have not been seen on a real account
+  yet, and commands in large servers and the button have not been checked as thoroughly.
+  `--check` and the logs are the first places to look.
+- **No guarantee against being flagged.** The pacing makes the answer look like a person's and keeps
+  the volume low, but Discord does not publish what it counts as spam, and answering automatically
+  is against its rules in the first place (see the [disclaimer](#disclaimer)). If Discord pushes
+  back, the program pauses the answers by itself and pings you.
 - **Windows and macOS.** The launcher and the code avoid anything specific to Linux, and the
   Windows-only parts have unit tests, but `start.bat` and `run.py` were not run on a real Windows
   or macOS computer.
@@ -379,7 +446,9 @@ installs the dependencies listed in `pyproject.toml` when they changed, and repl
 | No server icon | Discord refused the image. `--check` says so. |
 | No button on the profile | You are looking at your own profile (Discord hides your buttons from you), the rich presence is off (`vc!toggle rpc on`), the client does not show buttons, or the button was edited in the source code (the log says so). |
 | Commands do nothing | Wrong prefix (it is `vc!`), or the message was not written by the account itself. Try a direct message. |
-| Nobody gets an AFK reply | AFK is off or the auto-reply is off (`vc!afk` shows both), the message was neither a direct message nor a mention of you, that person was already answered in the last 5 minutes, or the chat does not allow replies. |
+| Nobody gets an AFK reply | AFK is off or the auto-reply is off, or the answers are paused after Discord pushed back (`vc!afk` shows all three). Or the message was neither a direct message nor a mention of you, that person was answered in the last hour (that server or group chat in the last 15 minutes), you wrote in that chat in the last 10 minutes, a limit was reached (2 a minute, 10 an hour, 40 a day), or the chat does not allow replies. The answer comes 10 to 25 seconds after the message on purpose. |
+| The webhook says "AFK auto-reply paused" | Discord rate limited the answer or refused it for a reason that concerns the account. No answers go out for 15 minutes (longer if it happens again), then they start by themselves. |
+| The program starts again after `vc!stop` | The host restarts it: Docker's `unless-stopped` policy does. See [Running it 24/7](#running-it-247). |
 | `vc!afk clear` is refused | It is within 30 seconds of `vc!afk set`. The answer says how many seconds are left. |
 | No ping in the webhook channel | You cannot see that channel, or it is muted for mentions. The embed is posted either way. |
 | Account ends up in the server's AFK channel | Discord moved an inactive session. It goes back by itself. |
@@ -422,7 +491,7 @@ uv run mypy
 | `rest.py` | The HTTP client: retries and rate limits. |
 | `voice.py` | Keeps the account in the channel: join, mute, deafen, watchdog. |
 | `presence.py` | The online status and the rich presence. |
-| `afk.py` | The AFK note and its automatic replies. |
+| `afk.py`, `throttle.py` | The AFK note and its automatic replies, and the pacing (delays, cooldowns, caps, pauses) that keeps them from looking like spam. |
 | `commands.py` | The owner-only chat commands. |
 | `webhook.py`, `logging_setup.py`, `redact.py` | Webhook logs, console logging, secret masking. |
 | `store.py` | The small state file. |

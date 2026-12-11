@@ -15,6 +15,8 @@ from yarl import URL
 
 from .config import Secret, Tuning
 from .identity import API_VERSION, GATEWAY_PROPERTIES
+from .logging_setup import event
+from .models import ConnectionStats
 from .utils import Backoff
 
 log = logging.getLogger(__name__)
@@ -77,6 +79,7 @@ class GatewayClient:
         dispatch: DispatchHandler,
         accept: Callable[[str, Any], bool] | None = None,
         tuning: Tuning | None = None,
+        stats: ConnectionStats | None = None,
     ) -> None:
         self._session = session
         self._token = token
@@ -85,6 +88,7 @@ class GatewayClient:
         self._dispatch = dispatch
         self._accept = accept
         self._tuning = tuning or Tuning()
+        self.stats = stats if stats is not None else ConnectionStats()
 
         self.session_id: str | None = None
         self.user_id: str | None = None
@@ -161,11 +165,17 @@ class GatewayClient:
             if self._healthy:
                 backoff.reset()
             delay = backoff.next()
+            self.stats.gateway_reconnects += 1
             log.info(
                 "Gateway disconnected (close code %s); reconnecting in %.1fs (%s)",
                 close_code,
                 delay,
                 "resuming" if self._can_resume() else "new session",
+                extra=event(
+                    "\U0001f504 Reconnecting to Discord",
+                    "info",
+                    fields=self.stats.gateway_fields(),
+                ),
             )
             await asyncio.sleep(delay)
 

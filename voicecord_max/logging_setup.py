@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sys
 import time
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from .redact import Redactor
@@ -16,13 +17,32 @@ PACKAGE_LOGGER = "voicecord_max"
 WEBHOOK_LOGGER = "voicecord_max.webhook"
 
 
-def event(title: str, style: str | None = None, *, mention: str | None = None) -> dict[str, Any]:
+#: One labelled block under the text of a webhook embed: ``(name, value)``.
+EmbedField = tuple[str, str]
+
+
+def event(
+    title: str,
+    style: str | None = None,
+    *,
+    mention: str | None = None,
+    fields: Sequence[EmbedField] = (),
+    inline: bool = True,
+) -> dict[str, Any]:
     """``extra=`` for a log call that should show up as a titled, coloured webhook embed.
 
     *style* is one of ``success``, ``info``, ``warn``, ``error``; by default it follows the level.
     *mention* is the ID of a user the webhook message should ping (the owner's own alerts).
+    *fields* are labelled blocks under the text, side by side when *inline* (counters) and one
+    under the other otherwise (a list). The console never shows them.
     """
-    return {"embed_title": title, "embed_style": style, "embed_mention": mention}
+    return {
+        "embed_title": title,
+        "embed_style": style,
+        "embed_mention": mention,
+        "embed_fields": tuple(fields),
+        "embed_inline": inline,
+    }
 
 
 class RedactingFormatter(logging.Formatter):
@@ -59,6 +79,8 @@ class WebhookHandler(logging.Handler):
                 style=getattr(record, "embed_style", None),
                 text=text,
                 mention=getattr(record, "embed_mention", None),
+                fields=getattr(record, "embed_fields", ()),
+                inline_fields=getattr(record, "embed_inline", True),
             )
         except Exception:
             self.handleError(record)

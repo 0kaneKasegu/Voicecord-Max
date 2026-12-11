@@ -25,7 +25,7 @@ from typing import Any
 from .config import Tuning, VoiceSettings
 from .gateway import OP_VOICE_STATE_UPDATE, GatewayClient
 from .logging_setup import event
-from .models import VOICE_CHANNEL_TYPES, CallInfo, ChannelInfo, GuildInfo
+from .models import VOICE_CHANNEL_TYPES, CallInfo, ChannelInfo, ConnectionStats, GuildInfo
 from .rest import REST_ERRORS, DiscordREST, Forbidden, NotFound
 from .utils import parse_channel_ref
 
@@ -105,6 +105,7 @@ class VoiceKeeper:
         deafened: bool,
         on_call_change: Callable[[CallInfo | None], None],
         on_state_change: Callable[[], None],
+        stats: ConnectionStats | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._user_id = user_id
@@ -118,6 +119,9 @@ class VoiceKeeper:
 
         self.muted = muted
         self.deafened = deafened
+        #: Drops and rejoin attempts since the program started (shown in the webhook messages).
+        self.stats = stats if stats is not None else ConnectionStats()
+        self._recovering = False  # dropped out of the call and not back in it yet
 
         self._desired_id = channel_id  # where we want to be
         self._desired: ChannelInfo | None = None  # ... resolved (name, server, type)
@@ -304,8 +308,11 @@ class VoiceKeeper:
             self.deafened = deafened
         await self._push_flags()
 
-    async def refresh_metadata(self) -> bool:
-        """Re-read channel name, server name/icon and status from Discord."""
+    async def refresh_metadata(self, *, force: bool = False) -> bool:
+        """Re-read channel name, server name/icon and status from Discord.
+
+        The presence is pushed again only if something changed, unless *force* is set.
+        """
         desired = self._desired
         if desired is None:
             return False
@@ -320,7 +327,7 @@ class VoiceKeeper:
         self._guild = lookup.guild
         if lookup.status_known:
             self._status = lookup.status
-        self._emit()
+        self._emit(force=force)
         return True
 
     # -- gateway events ------------------------------------------------------------------------
@@ -329,10 +336,11 @@ class VoiceKeeper:
         """A brand-new gateway session started (READY): any earlier voice state is gone."""
         if self._desired is not None and self._actual_id == self._desired.id:
             self._note_left()
+            self._count_disconnect()
             log.warning(
                 "The connection to Discord was replaced, so the account left **%s**; rejoining.",
                 self._desired.name,
-                extra=event("\U0001f50c Voice disconnected", "warn", mention=self._user_id),
+                extra=self._drop_event("\U0001f50c Voice disconnected", "warn", mention=True),
             )
         self._actual_id = None
         self._actual_guild_id = None
@@ -446,6 +454,8 @@ class VoiceKeeper:
             return
         if desired is not None and previous == desired.id:
             self._note_left()
+            if channel_id is None or self._settings.on_moved != "follow":
+                self._count_disconnect()  # following a move is not losing the call
         if channel_id is None:
             if self._desired_id is not None:
                 self._pending_disruption = _DISCONNECTED
@@ -488,6 +498,8 @@ class VoiceKeeper:
         self._emit()
 
     def _mark_connected(self, channel_id: str) -> None:
+        recovered = self._recovering
+        self._recovering = False
         now = self._clock()
         continuing = (
             self._call_channel == channel_id
@@ -508,11 +520,34 @@ class VoiceKeeper:
             if desired and self._guild
             else channel_id
         )
-        log.info("Connected to %s", where, extra=event("\U0001f50a Voice connected", "success"))
+        log.info(
+            "Connected to %s",
+            where,
+            # After a drop, the tally tells how many tries it took to get back.
+            extra=event(
+                "\U0001f50a Voice connected",
+                "success",
+                fields=self.stats.voice_fields() if recovered else (),
+            ),
+        )
 
     def _note_left(self) -> None:
         if self._left_at is None:
             self._left_at = self._clock()
+
+    def _count_disconnect(self) -> None:
+        """The account lost the call it was meant to be in: count it and start recovering."""
+        self.stats.voice_disconnects += 1
+        self._recovering = True
+
+    def _drop_event(self, title: str, style: str, *, mention: bool = False) -> dict[str, Any]:
+        """The webhook embed of a drop or a rejoin: the counters sit under the text."""
+        return event(
+            title,
+            style,
+            mention=self._user_id if mention else None,
+            fields=self.stats.voice_fields(),
+        )
 
     def _park(self, reason: str) -> None:
         log.error(
@@ -578,17 +613,19 @@ class VoiceKeeper:
                 log.warning(
                     "Disconnected from **%s** (kicked, dropped or the channel closed); rejoining.",
                     desired.name,
-                    extra=event("\U0001f50c Voice disconnected", "warn", mention=self._user_id),
+                    extra=self._drop_event("\U0001f50c Voice disconnected", "warn", mention=True),
                 )
             else:
                 log.warning(
                     "Rejoining after being %s",
                     reason,
-                    extra=event("\U0001f501 Rejoining voice", "warn"),
+                    extra=self._drop_event("\U0001f501 Rejoining voice", "warn"),
                 )
         await self._attempt_join(desired)
 
     async def _attempt_join(self, desired: ChannelInfo) -> None:
+        if self._recovering:
+            self.stats.voice_reconnect_attempts += 1
         async with self._lock:
             if self._desired is not desired:
                 return
@@ -609,7 +646,11 @@ class VoiceKeeper:
             message,
             desired.name,
             delay,
-            extra=event("\u26a0\ufe0f Join not confirmed", "warn"),
+            extra=event(
+                "\u26a0\ufe0f Join not confirmed",
+                "warn",
+                fields=self.stats.voice_fields() if self._recovering else (),
+            ),
         )
 
     def _record_disruption(self, reason: str) -> bool:
@@ -627,7 +668,7 @@ class VoiceKeeper:
             "use the join command to resume sooner.",
             reason,
             self._tuning.flap_cooldown / 60,
-            extra=event("\u23f8\ufe0f Auto-rejoin paused", "warn", mention=self._user_id),
+            extra=self._drop_event("\u23f8\ufe0f Auto-rejoin paused", "warn", mention=True),
         )
         return True
 
@@ -646,7 +687,10 @@ class VoiceKeeper:
         now = asyncio.get_running_loop().time()
         if now - self._last_refresh >= self._tuning.metadata_refresh_interval:
             self._last_refresh = now
-            await self.refresh_metadata()
+            # Like ``refresh`` typed by hand: look everything up again and push the presence again
+            # even if nothing changed, so it never goes stale.
+            if await self.refresh_metadata(force=True):
+                log.debug("Reloaded the channel and server details for the presence")
 
     async def _ensure_resolved(self) -> bool:
         if self._desired is not None:
@@ -713,9 +757,9 @@ class VoiceKeeper:
             except TimeoutError:
                 return False
 
-    def _emit(self) -> None:
+    def _emit(self, *, force: bool = False) -> None:
         call = self.current_call()
-        if call != self._last_emitted:
+        if force or call != self._last_emitted:
             self._last_emitted = call
             self._on_call_change(call)
 

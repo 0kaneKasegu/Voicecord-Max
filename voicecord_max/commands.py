@@ -42,6 +42,8 @@ _AUTOREPLY_NAMES = frozenset({"autoreply", "afkreply", "afkautoreply", "autoresp
 class CommandResult:
     ok: bool
     message: str
+    #: Runs once the answer is written, for a command that ends the program or restarts it.
+    after: Callable[[], None] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +80,8 @@ class CommandRouter:
         afk: AfkManager,
         describe: Callable[[], str],
         on_state_change: Callable[[], None],
+        on_stop: Callable[[], None],
+        on_restart: Callable[[], None],
     ) -> None:
         self._settings = settings
         self._user_id = user_id
@@ -87,6 +91,8 @@ class CommandRouter:
         self._afk = afk
         self._describe = describe
         self._on_state_change = on_state_change
+        self._on_stop = on_stop
+        self._on_restart = on_restart
         self._lock = asyncio.Lock()  # commands run one at a time, in the order they were typed
         self._commands: set[asyncio.Task[None]] = set()
         self._deletions: set[asyncio.Task[None]] = set()
@@ -109,6 +115,10 @@ class CommandRouter:
             "rpc": self._rpc,
             "autoreply": self._autoreply,
             "refresh": self._refresh,
+            "stop": self._shut_down,
+            "shutdown": self._shut_down,
+            "restart": self._restart,
+            "reboot": self._restart,
         }
 
     # -- entry points --------------------------------------------------------------------------
@@ -169,16 +179,30 @@ class CommandRouter:
                 )
             else:
                 result = await self._execute(handler, call)
-        level = logging.INFO if result.ok else logging.WARNING
         mark = _OK_MARK if result.ok else _FAIL_MARK
-        log.log(
-            level,
-            # The help list goes to the webhook as it is; every other answer says what it answers.
-            "%s" if result.ok and name == "help" else "Command %s: %s",
-            *((result.message,) if result.ok and name == "help" else (name, result.message)),
-            extra=event(f"{mark} Command: {name}", "success" if result.ok else "warn"),
-        )
+        if result.ok and name == "help":
+            # The webhook gets the list laid out in blocks, one under the other.
+            log.info(
+                "Command list sent. Only you can use these commands, in any chat of your "
+                "account (<required>, [optional]).",
+                extra=event(
+                    "\U0001f4d6 Voicecord Max commands",
+                    "info",
+                    fields=[(title, "\n".join(lines)) for title, lines in self._help_sections()],
+                    inline=False,
+                ),
+            )
+        else:
+            log.log(
+                logging.INFO if result.ok else logging.WARNING,
+                "Command %s: %s",
+                name,
+                result.message,
+                extra=event(f"{mark} Command: {name}", "success" if result.ok else "warn"),
+            )
         await self._reply(channel_id, message_id, result)
+        if result.after is not None:
+            result.after()
 
     async def _execute(self, handler: _Handler, call: _Call) -> CommandResult:
         try:
@@ -219,29 +243,57 @@ class CommandRouter:
 
     # -- the commands --------------------------------------------------------------------------
 
-    async def _help(self, call: _Call) -> CommandResult:
+    def _help_sections(self) -> list[tuple[str, list[str]]]:
+        """The commands in groups, ``(heading, lines)``; the chat and the webhook both show them."""
         p = self._settings.prefix
-        return CommandResult(
-            True,
-            "\n".join(
+        return [
+            (
+                "\U0001f50a Voice",
                 [
-                    "**Voicecord Max commands**",
-                    f"`{p}mute [on|off|toggle]`, `{p}unmute`",
-                    f"`{p}deaf [on|off|toggle]`, `{p}undeaf` (deafening also mutes)",
-                    f"`{p}join <channel id | #mention | link | name>` move to another voice or "
-                    "stage channel; without an argument, rejoin the current one",
+                    f"`{p}join <channel id | #mention | link | name>` move to a voice or stage "
+                    "channel; without an argument, rejoin the current one",
                     f"`{p}leave` leave voice but stay online",
+                    f"`{p}mute [on|off|toggle]` \u00b7 `{p}unmute`",
+                    f"`{p}deaf [on|off|toggle]` \u00b7 `{p}undeaf` (deafening also mutes)",
+                ],
+            ),
+            (
+                "\U0001f4a4 AFK",
+                [
                     f"`{p}afk set status: <text>` go AFK: DMs and mentions get an automatic reply",
                     f"`{p}afk clear` end AFK (only {self._afk_grace()} s after it was set)",
                     f"`{p}afk` show the AFK state",
-                    f"`{p}toggle rpc [on|off]` switch the rich presence (also `{p}rpc`)",
-                    f"`{p}toggle autoreply [on|off]` switch the AFK auto-reply "
-                    f"(also `{p}autoreply`)",
-                    f"`{p}info` what the account is doing right now",
-                    f"`{p}refresh` reload channel and server details for the presence",
-                ]
+                ],
             ),
-        )
+            (
+                "\U0001f39b\ufe0f Switches",
+                [
+                    f"`{p}toggle rpc [on|off]` rich presence (also `{p}rpc`)",
+                    f"`{p}toggle autoreply [on|off]` AFK auto-reply (also `{p}autoreply`)",
+                ],
+            ),
+            (
+                "\u2139\ufe0f Status",
+                [
+                    f"`{p}info` what the account is doing right now",
+                    f"`{p}refresh` reload the channel and server details now "
+                    "(they also reload by themselves)",
+                ],
+            ),
+            (
+                "\u2699\ufe0f Control",
+                [
+                    f"`{p}restart` start again with a fresh connection to Discord",
+                    f"`{p}stop` shut Voicecord Max down; the account goes offline",
+                ],
+            ),
+        ]
+
+    async def _help(self, call: _Call) -> CommandResult:
+        blocks = ["**Voicecord Max commands** (only you can use them)"]
+        for title, lines in self._help_sections():
+            blocks.append("\n".join([f"**{title}**", *lines]))
+        return CommandResult(True, "\n\n".join(blocks))
 
     async def _info(self, call: _Call) -> CommandResult:
         return CommandResult(True, self._describe())
@@ -379,6 +431,22 @@ class CommandRouter:
 
     def _afk_grace(self) -> str:
         return f"{self._afk.clear_grace:g}"
+
+    async def _shut_down(self, call: _Call) -> CommandResult:
+        return CommandResult(
+            True,
+            "Shutting down. The account goes offline and leaves voice until the program is "
+            "started again.",
+            after=self._on_stop,
+        )
+
+    async def _restart(self, call: _Call) -> CommandResult:
+        return CommandResult(
+            True,
+            "Restarting with a fresh connection to Discord; back in a few seconds. "
+            "The voice channel, mute, AFK and switches are kept.",
+            after=self._on_restart,
+        )
 
     async def _refresh(self, call: _Call) -> CommandResult:
         if not await self._voice.refresh_metadata():
